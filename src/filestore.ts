@@ -1,4 +1,5 @@
-// Keeps the uploaded picture file between visits (IndexedDB holds big files, localStorage does not).
+// Keeps the uploaded picture file and the export folder between visits (IndexedDB holds big files and folder
+// handles, localStorage does not).
 const DB = 'perspective-art', STORE = 'files';
 
 function open(): Promise<IDBDatabase> {
@@ -25,4 +26,7 @@ async function run<T>(mode: IDBTransactionMode, f: (s: IDBObjectStore) => IDBReq
 
 export const putFile = (key: string, file: Blob) => run('readwrite', s => s.put(file, key)).then(() => true, () => false);
 export const getFile = (key: string) => run<Blob | undefined>('readonly', s => s.get(key)).then(b => (b instanceof Blob ? b : null), () => null);
+/** Any value IndexedDB can store, such as a folder handle. */
+export const putValue = (key: string, v: unknown) => run('readwrite', s => s.put(v, key)).then(() => true, () => false);
+export const getValue = (key: string) => run<unknown>('readonly', s => s.get(key)).then(v => v ?? null, () => null);
 export const deleteFile = (key: string) => run('readwrite', s => s.delete(key)).then(() => true, () => false);
