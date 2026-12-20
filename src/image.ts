@@ -21,6 +21,7 @@ export const SAMPLES: { key: string; label: string }[] = [
 
 /** The 360° sample panorama (an .hdr in public/samples), loaded when first picked. */
 export const PANO_SAMPLE_URL = 'samples/panorama.hdr';
+export const PANO_THUMB_URL = 'samples/panorama-thumb.jpg';
 
 function canvas(w: number, h: number) {
   const c = document.createElement('canvas');

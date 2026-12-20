@@ -6,12 +6,12 @@ import '@fontsource/space-grotesk/600.css';
 import '@fontsource/space-grotesk/700.css';
 import './styles.css';
 import GenWorker from './worker.ts?worker&inline';
-import { DEFAULTS, PRESETS, clone, mergeSettings, type Settings } from './settings.ts';
-import { PANO_SAMPLE_URL, SAMPLES, hdrImage, imageDataUrl, isHdrFile, loadFile, loadHdr, panoShaped, processImage, sampleCanvas, toImageData } from './image.ts';
+import { DEFAULTS, DEFAULT_CATS, PRESETS, clone, mergeSettings, type Settings } from './settings.ts';
+import { PANO_SAMPLE_URL, PANO_THUMB_URL, SAMPLES, hdrImage, imageDataUrl, isHdrFile, loadFile, loadHdr, panoShaped, processImage, sampleCanvas, toImageData } from './image.ts';
 import { decodeHdr, type Hdr } from './hdr.ts';
 import { getFile, putFile } from './filestore.ts';
 import { BLOCKS, CATEGORIES, NAMES, availableIn, blockById, enabledBlocks, swatch, type Block } from './palette/palette.ts';
-import { renderControl, section, esc, type Ctl, type Rendered } from './ui/controls.ts';
+import { renderControl, section, more, helpPair, esc, type Ctl, type Rendered } from './ui/controls.ts';
 import { Viewer, type CamMode } from './view/scene.ts';
 import type { GenRequest, GenResult } from './core/generate.ts';
 import { VERSIONS, versionById, hasPlaceTemplate, singularFolders } from './export/versions.ts';
@@ -127,10 +127,14 @@ function preparePicture() {
   pictureCanvas.width = picture.width;
   pictureCanvas.height = picture.height;
   pictureCanvas.getContext('2d')!.putImageData(picture, 0, 0);
-  const url = imageDataUrl(picture, 360);
-  const thumb = document.querySelector<HTMLImageElement>('#pic-thumb img');
-  if (thumb) thumb.src = url;
-  $<HTMLImageElement>('ghost').src = url;
+  $<HTMLImageElement>('ghost').src = imageDataUrl(picture, 360);
+  // the "Yours" tile shows your picture once it was used
+  const up = uploadHdr ?? upload;
+  if (s.image.sample === 'upload' && up && up !== uploadThumbOf) {
+    uploadThumbOf = up;
+    uploadThumb = imageDataUrl(source, 128);
+    refreshAll();
+  }
   schedule(true);
 }
 
@@ -183,7 +187,7 @@ async function useFile(file: File) {
     preparePicture();
     toast(s.image.pano
       ? `Loaded as a 360° panorama: the art goes all the way round the spot.${hdr ? ' Set its brightness under Exposure.' : ''}${kept ? '' : ' It is not kept after a reload.'}`
-      : transparent ? 'Picture loaded. Its transparent parts stay empty.' : 'Picture loaded. Try "Remove a colour" to drop its background.', 5200);
+      : transparent ? 'Picture loaded. Its transparent parts stay empty.' : 'Picture loaded. Try Background, "Remove colour" to drop its background.', 5200);
   } catch (err) {
     setStatus('Could not read that picture: ' + (err as Error).message, 1, true);
     toast('Could not read that picture.');
@@ -288,6 +292,7 @@ function onResult(r: GenResult) {
   renderStats(r);
   markUsedBlocks(r);
   positionOverlay();
+  updateDoneSummary();
   if (exportDlg.open) renderExport();
 }
 
@@ -475,21 +480,25 @@ function cssColor(v: string) {
 }
 
 // ---------- settings column ----------
-const rendered: Rendered[] = [];
+/** The controls of one part of the column, refreshed together. The guide's controls are made again on every step. */
+interface Scope { rendered: Rendered[]; extra: (() => void)[] }
+const editorScope: Scope = { rendered: [], extra: [] };
+let guideScope: Scope = { rendered: [], extra: [] };
 const binder = {
   get: getPath,
   set: (p: string, v: unknown, final: boolean) => change(() => setPath(p, v), final, { picture: p.startsWith('image.') }),
 };
-function add(body: HTMLElement, c: Ctl) {
+function add(body: HTMLElement, c: Ctl, sc: Scope = editorScope) {
   const r = renderControl(c, binder);
-  rendered.push(r);
+  sc.rendered.push(r);
   body.appendChild(r.el);
   return r;
 }
-const extraRefresh: (() => void)[] = [];
 function refreshAll() {
-  rendered.forEach(r => r.refresh());
-  extraRefresh.forEach(f => f());
+  for (const sc of [editorScope, guideScope]) {
+    sc.rendered.forEach(r => r.refresh());
+    sc.extra.forEach(f => f());
+  }
   updateUndoButtons();
 }
 
@@ -498,18 +507,32 @@ const compass = (yaw: number) => {
   const dirs: [number, string][] = [[0, 'south'], [45, 'south-west'], [90, 'west'], [135, 'north-west'], [180, 'north'], [-180, 'north'], [-135, 'north-east'], [-90, 'east'], [-45, 'south-east']];
   return dirs.reduce((a, b) => (Math.abs(b[0] - n) < Math.abs(a[0] - n) ? b : a))[1];
 };
+const lookWords = (p: number) => (p < 0 ? `${-p}° up` : p > 0 ? `${p}° down` : 'level');
 const mode = () => s.layout.mode;
 const sky = () => !['floor', 'room'].includes(mode());
+const div = (cls: string, html = '') => {
+  const d = document.createElement('div');
+  d.className = cls;
+  d.innerHTML = html;
+  return d;
+};
+const ICONS = {
+  upload: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V4M7.5 8.5L12 4l4.5 4.5M4 14v5a1 1 0 001 1h14a1 1 0 001-1v-5"/></svg>',
+  check: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>',
+  next: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 4l4 4-4 4"/></svg>',
+  play: '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M6 4l10 6-10 6z"/></svg>',
+  guide: '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 5h3M4 10h3M4 15h3M10 5h6M10 10h6M10 15h6"/></svg>',
+};
 
 // ---------- direction and spot from Minecraft (F3+C) ----------
 const xyz = (v: readonly number[]) => v.map(n => +n.toFixed(2)).join(' ');
-/** Where the viewer stands, in words, once a position was pasted. */
+/** Where the viewer stands, in words, once a position was pasted ('' before that). */
 function spotText(): string {
   const feet = pastedFeet(s.view), blk = pastedBlock(s.view);
-  if (!feet || !blk) return 'When you paste F3+C, the art is made for the middle of the block you stood in. Switch this off to make it for exactly where you stood.';
+  if (!feet || !blk) return '';
   return s.view.snap
-    ? `Spot: the middle of block ${blk.join(' ')}, the block you pressed F3+C in (you stood at ${xyz(feet)}).`
-    : `Spot: exactly ${xyz(feet)}, where you pressed F3+C. No need to stand in the middle of a block.`;
+    ? `Spot: the middle of block ${blk.join(' ')}, where you pressed F3+C.`
+    : `Spot: exactly ${xyz(feet)}, where you pressed F3+C.`;
 }
 /** The spot in world coordinates, for an absolute /tp: null until F3+C was pasted. */
 function spotInWorld(): number[] | null {
@@ -517,181 +540,285 @@ function spotInWorld(): number[] | null {
   if (!feet || !blk) return null;
   return s.view.snap ? [blk[0] + 0.5, blk[1], blk[2] + 0.5] : feet;
 }
-const F3_HINT = 'In Minecraft, stand where the viewer should stand, look where they should look and press F3+C. Paste it here, or press Ctrl+V anywhere on the page.';
-/** Sets yaw and pitch from pasted text. `strict`: only a tp command or the F3 "Facing" line counts. */
-function applyFacing(text: string, strict: boolean): boolean {
+const F3_HELP = 'In Minecraft, stand where people should look from and face where the art should go. Press F3+C: that copies a /tp command with your position and direction. Paste it here, or press Ctrl+V anywhere on this page.';
+const SNAP_HELP = 'On: the art is made for the middle of the block you stood in, so the spot is easy to find again. Off: for exactly where you stood, to a hundredth of a block.';
+let f3Error = '';
+/** Sets yaw, pitch and the spot from pasted text. `strict`: only a tp command or the F3 "Facing" line counts. Returns what was set, in words. */
+function applyFacing(text: string, strict: boolean): string | null {
   const f = parseFacing(text, strict);
-  const hint = document.getElementById('f3c-hint');
   if (!f) {
-    if (hint && !strict) hint.textContent = text.trim() ? 'No direction found. Paste the whole line that F3+C copies.' : F3_HINT;
-    return false;
+    f3Error = !strict && text.trim() ? 'Nothing found in that. Paste the whole line that F3+C copies.' : '';
+    refreshF3();
+    return null;
   }
+  f3Error = '';
   change(() => {
     s.view.yaw = f.yaw; s.view.pitch = f.pitch;
     if (f.pos) s.view.at = f.pos.map(n => Math.round(n * 100) / 100);
   });
-  const look = f.pitch < 0 ? `${-f.pitch}° up` : f.pitch > 0 ? `${f.pitch}° down` : 'level';
-  let msg = `Facing ${f.yaw}° (${compass(f.yaw)}), looking ${look}.`; // the spot is under the toggle below, kept current
-  if (!sky() && f.pitch < 10) msg += ' Floor and room layouts need you to look down: pick another layout or look down before F3+C.';
-  if (hint) hint.textContent = msg;
-  return true;
+  let msg = `Facing ${compass(f.yaw)} (${f.yaw}°), looking ${lookWords(f.pitch)}.`;
+  if (!sky() && f.pitch < 10) msg += ' Floor and room styles need you to look down: pick another style, or look down before F3+C.';
+  return msg;
+}
+function f3Status(inp: HTMLInputElement): { text: string; ok: boolean } {
+  if (f3Error && inp.value.trim()) return { text: f3Error, ok: false };
+  const blk = pastedBlock(s.view), feet = pastedFeet(s.view);
+  const where = blk ? (s.view.snap ? `block ${blk.join(' ')}` : `exactly ${xyz(feet!)}`) : '';
+  if (inp.value.trim() && parseFacing(inp.value)) {
+    const down = !sky() && s.view.pitch < 10 ? ' Floor and room styles need you to look down.' : '';
+    return { text: `Facing ${compass(s.view.yaw)}, looking ${lookWords(s.view.pitch)}${where ? `, from ${where}` : ''}.${down}`, ok: !down };
+  }
+  if (blk) return { text: `Spot from F3+C: ${where}.`, ok: true };
+  return { text: '', ok: true };
+}
+function paintF3(box: Element) {
+  const inp = box.querySelector<HTMLInputElement>('.f3c-in')!;
+  const st = f3Status(inp);
+  const out = box.querySelector<HTMLElement>('.f3c-status')!;
+  out.textContent = st.text;
+  out.classList.toggle('bad', !st.ok);
+  box.querySelector<HTMLElement>('.f3c-out')!.hidden = !st.text;
+  box.querySelector<HTMLElement>('.f3c-forget')!.hidden = !pastedBlock(s.view);
+}
+function refreshF3() { document.querySelectorAll('.f3').forEach(paintF3); }
+let f3Count = 0;
+/** The box to paste F3+C into, with what it found. */
+function f3Box(sc: Scope, label: boolean): HTMLElement {
+  const id = 'f3c-' + ++f3Count;
+  const h = helpPair(F3_HELP, 'pasting from Minecraft');
+  const box = div('ctl f3', (label ? `<div class="ctl-head"><span class="ctl-lbl"><label for="${id}">Paste your spot from Minecraft</label>${h.button}</span></div>` : '')
+    + `<input type="text" class="f3c-in" id="${id}" placeholder="Paste F3+C here (Ctrl+V)" spellcheck="false" autocomplete="off"${label ? '' : ' aria-label="Paste what F3+C copied"'}>
+    <div class="f3c-out" hidden><p class="f3c-status"></p><button type="button" class="link-btn f3c-forget" title="Forget the pasted position: build it wherever you stand">Forget</button></div>${label ? h.text : ''}`);
+  const inp = box.querySelector<HTMLInputElement>('input')!;
+  inp.addEventListener('input', () => { applyFacing(inp.value, false); refreshF3(); });
+  box.querySelector('.f3c-forget')!.addEventListener('click', () => { inp.value = ''; f3Error = ''; change(() => { s.view.at = []; }); });
+  sc.extra.push(() => {
+    // forget the pasted line once the direction is changed some other way (slider, undo, preset)
+    const f = parseFacing(inp.value);
+    if (inp.value && document.activeElement !== inp && (!f || f.yaw !== s.view.yaw || f.pitch !== s.view.pitch)) inp.value = '';
+    paintF3(box);
+  });
+  return box;
 }
 
-function buildSide() {
-  const side = $('side');
+// ---------- shared pieces of the column ----------
+const sampleThumbs: Record<string, string> = { pano: PANO_THUMB_URL };
+function makeSampleThumbs() {
+  for (const x of SAMPLES) {
+    if (x.key === 'text' || x.key === 'pano') continue;
+    const c = document.createElement('canvas');
+    c.width = c.height = 128;
+    const g = c.getContext('2d')!;
+    g.imageSmoothingQuality = 'high';
+    g.drawImage(sampleCanvas(x.key, s.image), 0, 0, 128, 128);
+    sampleThumbs[x.key] = c.toDataURL('image/png');
+  }
+}
+let uploadThumb = '';
+let uploadThumbOf: unknown = null;
+
+function pickSample(k: string) {
+  if (k === 'upload' && !upload && !uploadHdr) { $<HTMLInputElement>('file').click(); return; }
+  change(() => {
+    s.image.sample = k;
+    if (k !== 'upload') s.image.bg = k === 'pano' ? 'none' : 'alpha';
+    s.image.pano = k === 'pano' || (k === 'upload' && uploadIsPano());
+  }, true, { picture: true });
+}
+/** The samples and your own picture as tiles with a thumbnail. */
+function pictureTiles(sc: Scope): HTMLElement {
+  const tiles = [...SAMPLES.map(x => ({ k: x.key, label: x.key === 'pano' ? '360°' : x.label, title: x.label })), { k: 'upload', label: 'Yours', title: 'Your own picture' }];
+  const grid = div('tiles', tiles.map(t => `<button type="button" class="tile${t.k === 'upload' ? ' up' : ''}" data-k="${t.k}" title="${esc(t.title)}" aria-label="${esc(t.title)}">`
+    + `<span class="tile-img${t.k === 'pano' ? ' wide' : ''}">${t.k === 'text' ? '<span class="tile-text" aria-hidden="true">Aa</span>' : t.k === 'upload' ? `<img alt="" hidden>${ICONS.upload}` : `<img alt="" src="${sampleThumbs[t.k] || ''}">`}</span>`
+    + `<span class="tile-lbl">${esc(t.label)}</span></button>`).join(''));
+  grid.setAttribute('role', 'group');
+  grid.setAttribute('aria-label', 'Picture');
+  grid.addEventListener('click', e => {
+    const b = (e.target as HTMLElement).closest<HTMLButtonElement>('.tile');
+    if (b) pickSample(b.dataset.k!);
+  });
+  const up = grid.querySelector<HTMLElement>('.tile.up')!;
+  sc.extra.push(() => {
+    grid.querySelectorAll<HTMLButtonElement>('.tile').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.k === s.image.sample)));
+    const img = up.querySelector('img')!;
+    if (uploadThumb && img.getAttribute('src') !== uploadThumb) img.src = uploadThumb;
+    img.hidden = !uploadThumb;
+    up.querySelector('svg')!.toggleAttribute('hidden', !!uploadThumb);
+  });
+  return grid;
+}
+const PICTURE_HELP = 'PNG with a transparent background works best: see-through parts get no blocks. For a 360° panorama, use an .hdr or a picture twice as wide as tall. Your picture stays on your computer.';
+function uploadRow(): HTMLElement {
+  const h = helpPair(PICTURE_HELP, 'a good picture');
+  const el = div('upload-row', `<button type="button" class="drop">${ICONS.upload}<span>Choose a picture<small>or drop or paste one anywhere</small></span></button>${h.button}${h.text}`);
+  el.querySelector('.drop')!.addEventListener('click', () => $<HTMLInputElement>('file').click());
+  return el;
+}
+function textControls(body: HTMLElement, sc: Scope) {
+  add(body, { k: 'text', path: 'image.text', label: 'Text', placeholder: 'Type a word', show: () => s.image.sample === 'text' }, sc);
+  const colors = div('color-row');
+  body.appendChild(colors);
+  add(colors, { k: 'color', path: 'image.textColor', label: 'Letters', show: () => s.image.sample === 'text' }, sc);
+  add(colors, { k: 'color', path: 'image.textOutline', label: 'Outline', show: () => s.image.sample === 'text' }, sc);
+}
+const BG_HELP = 'Transparent: see-through parts of the picture get no blocks. Remove colour: also drop one colour, like a white background. Keep all: every pixel gets a block, the background too.';
+function backgroundControls(body: HTMLElement, sc: Scope, show: () => boolean = () => true) {
+  add(body, { k: 'seg', path: 'image.bg', label: 'Background', options: [['alpha', 'Transparent'], ['key', 'Remove colour'], ['none', 'Keep all']], help: BG_HELP, show }, sc);
+  const keyRow = div('key-row');
+  body.appendChild(keyRow);
+  add(keyRow, { k: 'color', path: 'image.keyColor', label: 'Colour', show: () => show() && s.image.bg === 'key' }, sc);
+  add(keyRow, { k: 'range', path: 'image.keyTolerance', label: 'Tolerance', min: 1, max: 60, step: 1, lo: 0, hi: 100, unit: '%', help: 'How close a colour must be to the one picked to be removed too.', show: () => show() && s.image.bg === 'key' }, sc);
+}
+
+const PRESET_ICONS: Record<string, string> = {
+  shards: '<path d="M4 22l6-12 5 8zM16 8l8-3 2 9zM20 22l6-5 6 6zM30 9l6 2-3 6z"/>',
+  dust: '<rect x="5" y="8" width="3" height="3"/><rect x="13" y="16" width="5" height="5"/><rect x="24" y="6" width="4" height="4"/><rect x="31" y="18" width="3" height="3"/><rect x="20" y="22" width="2" height="2"/><rect x="9" y="22" width="2" height="2"/>',
+  layers: '<path d="M6 8h28M6 15h28M6 22h28"/>',
+  wave: '<path d="M3 16c5-8 9-8 14 0s9 8 14 0 6-6 6-6"/>',
+  relief: '<path d="M3 24l8-10 6 6 7-12 6 8 6-4v12z"/>',
+  floor: '<path d="M2 26l9-12h18l9 12z"/><path d="M14 20l6-4 6 4"/>',
+  room: '<path d="M8 4v18l-6 6M32 4v18l6 6M8 22h24"/>',
+  flat: '<rect x="8" y="6" width="24" height="18"/>',
+};
+/** The style presets. `cards`: two columns with a line about each (the guide); otherwise four small buttons and one line about the picked one. */
+function presetGrid(sc: Scope, cards: boolean): HTMLElement {
+  const box = div('preset-box');
+  const grid = div(cards ? 'presets cards' : 'presets', PRESETS.map(p => `<button type="button" class="preset" data-k="${p.key}"${cards ? '' : ` title="${esc(p.hint)}"`}><svg viewBox="0 0 40 30" aria-hidden="true">${PRESET_ICONS[p.key]}</svg><span class="preset-txt"><b>${esc(p.label)}</b>${cards ? `<small>${esc(p.hint)}</small>` : ''}</span></button>`).join(''));
+  box.appendChild(grid);
+  const hint = cards ? null : box.appendChild(Object.assign(document.createElement('p'), { className: 'preset-hint' }));
+  grid.addEventListener('click', e => {
+    const b = (e.target as HTMLElement).closest<HTMLButtonElement>('.preset');
+    const p = PRESETS.find(x => x.key === b?.dataset.k);
+    if (p && !b!.disabled) change(() => p.apply(s.layout, s.view));
+  });
+  sc.extra.push(() => {
+    grid.querySelectorAll<HTMLButtonElement>('.preset').forEach(b => {
+      b.setAttribute('aria-pressed', String(b.dataset.k === s.layout.mode));
+      // a floor only fills the lower half of a 360° picture
+      b.disabled = s.image.pano && b.dataset.k === 'floor' && s.layout.mode !== 'floor';
+    });
+    if (!hint) return;
+    const pr = PRESETS.find(x => x.key === s.layout.mode);
+    hint.textContent = !s.image.pano ? pr?.hint ?? ''
+      : s.layout.mode === 'room' ? 'A closed room all round you: the panorama on its walls, floor and ceiling'
+        : s.layout.mode === 'flat' ? 'The panorama on the walls of a big cube around you, all at one distance'
+          : s.layout.mode === 'floor' ? 'Only the lower half of a 360° picture reaches the floor: pick another style'
+            : pr?.hint ?? '';
+  });
+  return box;
+}
+
+// quick choices of block groups
+const COLOUR_CATS = ['concrete', 'wool', 'terracotta'];
+const BLOCK_SETS: [string, string][] = [['default', 'Recommended'], ['colour', 'Colour only'], ['all', 'All']];
+function blockSetOf(): string {
+  const same = (want: (k: string) => boolean) => CATEGORIES.every(c => !!s.blocks.cats[c.key] === want(c.key));
+  if (same(k => !!DEFAULT_CATS[k])) return 'default';
+  if (same(k => COLOUR_CATS.includes(k))) return 'colour';
+  if (same(k => k !== 'creative')) return 'all';
+  return 'custom';
+}
+function blockSetControl(sc: Scope): HTMLElement {
+  const h = helpPair('Recommended: survival blocks with even colours. Colour only: concrete, wool and terracotta, the easiest to collect. All: also ores, glazed terracotta and other busy blocks.', 'the block choice');
+  const row = div('ctl ctl-seg', `<div class="ctl-head"><span class="ctl-lbl"><span class="lbl">Blocks to use</span>${h.button}</span><span class="ctl-val"></span></div>
+    <div class="seg" role="radiogroup" aria-label="Blocks to use">${BLOCK_SETS.map(([k, l]) => `<button type="button" role="radio" data-v="${k}">${esc(l)}</button>`).join('')}</div>${h.text}`);
+  row.querySelectorAll<HTMLButtonElement>('[data-v]').forEach(b => b.addEventListener('click', () => change(() => {
+    const k = b.dataset.v;
+    if (k === 'default') { s.blocks.cats = { ...DEFAULT_CATS }; s.blocks.off = []; }
+    else CATEGORIES.forEach(c => (s.blocks.cats[c.key] = k === 'colour' ? COLOUR_CATS.includes(c.key) : c.key !== 'creative'));
+  })));
+  sc.extra.push(() => {
+    const k = blockSetOf();
+    row.querySelectorAll<HTMLButtonElement>('[data-v]').forEach(b => b.setAttribute('aria-checked', String(b.dataset.v === k)));
+    const n = enabledBlocks(s).length;
+    row.querySelector('.ctl-val')!.textContent = k === 'custom' ? `your own mix, ${n} blocks` : `${n} blocks`;
+  });
+  return row;
+}
+
+// the settings both the guide and the editor show
+const YAW: Ctl = { k: 'range', path: 'view.yaw', label: 'Facing', min: -180, max: 180, step: 1, wrap: true, fmt: v => `${v}° ${compass(v)}`, help: "The direction you look in, as Minecraft's yaw (F3 shows it as Facing). South and north show the brighter sides of blocks, east and west the darker ones." };
+const PITCH: Ctl = { k: 'range', path: 'view.pitch', label: 'Looking', min: -89, max: 89, step: 1, lo: -89, hi: 89, fmt: v => lookWords(v), help: "Up or down, as Minecraft's pitch: negative is up." };
+const SIZE: Ctl = { k: 'range', path: 'view.size', label: 'Picture size', min: 0.15, max: 1, step: 0.01, lo: 0.02, hi: 10, scale: 100, fmt: v => `${Math.round(v * 100)}% of the screen`, help: 'How much of the game window the picture fills: of its height, or of its width when the picture is wider than 16:9. Bigger means more blocks.', show: () => !s.image.pano };
+const FOV: Ctl = { k: 'range', path: 'view.fov', label: 'Minecraft FOV', min: 30, max: 110, step: 1, int: true, lo: 5, hi: 170, fmt: v => (v === 70 ? '70 (Normal)' : v === 110 ? '110 (Quake Pro)' : String(v)), help: 'Use the same FOV in Minecraft (Options, FOV), and set FOV Effects to 0% so sprinting or flying does not change it.', show: () => !s.image.pano };
+const VERSION: Ctl = { k: 'select', path: 'blocks.version', label: 'Minecraft version', options: VERSIONS.map(v => [v.id, v.label]), help: 'Blocks that are newer than your version are left out, and the files are made for this version.' };
+const SNAP: Ctl = { k: 'toggle', path: 'view.snap', label: 'Round to the nearest block', help: SNAP_HELP, show: () => s.view.at.length > 0 };
+const PANO_TOGGLE: Ctl = { k: 'toggle', path: 'image.pano', label: '360° panorama', help: 'For a picture that goes all the way round (equirectangular, twice as wide as tall): the art surrounds the spot and lines up whichever way you look.' };
+const PANO_NOTE = '360°: the picture surrounds you and lines up whichever way you look. Facing sets where its middle is.';
+const SPOT_HELP = "Where the player stands and looks. From there, and only from there, the blocks line up into the picture. Directions use Minecraft's yaw and pitch.";
+
+function buildEditor(root: HTMLElement) {
+  const sc = editorScope;
+  const top = div('side-top', `<h2>All settings</h2><button type="button" class="small-btn" data-go="guide">${ICONS.guide}Guided setup</button>`);
+  top.querySelector('button')!.addEventListener('click', () => showGuide(0));
+  root.appendChild(top);
 
   // Picture
   {
-    const { el, body } = section('Picture');
-    const pic = document.createElement('div');
-    pic.className = 'pic';
-    pic.innerHTML = `<div class="pic-thumb" id="pic-thumb"><img alt="The picture after clean-up"></div>
-      <div style="display:grid;gap:8px"><div class="chips" id="samples">${SAMPLES.map(x => `<button type="button" class="chip" data-k="${x.key}">${x.label}</button>`).join('')}<button type="button" class="chip upload" data-k="upload">Your picture</button></div>
-      <div class="drop" id="drop" role="button" tabindex="0">Drop, paste or choose a picture. PNG with transparency works best, or a 360° panorama (.hdr, or a JPG twice as wide as tall).</div></div>`;
-    body.appendChild(pic);
-    const chips = [...pic.querySelectorAll<HTMLButtonElement>('#samples .chip')];
-    chips.forEach(c => c.addEventListener('click', () => {
-      if (c.dataset.k === 'upload' && !upload) { $<HTMLInputElement>('file').click(); return; }
-      change(() => {
-        const k = c.dataset.k!;
-        s.image.sample = k;
-        if (k !== 'upload') s.image.bg = k === 'pano' ? 'none' : 'alpha';
-        s.image.pano = k === 'pano' || (k === 'upload' && uploadIsPano());
-      }, true, { picture: true });
-    }));
-    extraRefresh.push(() => chips.forEach(c => c.setAttribute('aria-pressed', String(c.dataset.k === s.image.sample))));
-    const drop = pic.querySelector<HTMLElement>('#drop')!;
-    drop.addEventListener('click', () => $<HTMLInputElement>('file').click());
-    drop.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); $<HTMLInputElement>('file').click(); } });
-    add(body, { k: 'text', path: 'image.text', label: 'Text', placeholder: 'Type a word', show: () => s.image.sample === 'text' });
-    const colors = document.createElement('div');
-    colors.style.cssText = 'display:flex;gap:16px';
-    body.appendChild(colors);
-    add(colors, { k: 'color', path: 'image.textColor', label: 'Letters', show: () => s.image.sample === 'text' });
-    add(colors, { k: 'color', path: 'image.textOutline', label: 'Outline', show: () => s.image.sample === 'text' });
+    const { el, body } = section('Picture', true, 'The picture the blocks show. ' + PICTURE_HELP);
+    body.append(pictureTiles(sc), uploadRow());
+    textControls(body, sc);
     const hdrNow = () => (s.image.sample === 'upload' && !!uploadHdr) || s.image.sample === 'pano';
-    add(body, { k: 'toggle', path: 'image.pano', label: '360° panorama', hint: 'For a picture that goes all the way round (equirectangular, twice as wide as tall): the art surrounds the spot and lines up whichever way you look.', show: () => s.image.sample === 'upload' || s.image.sample === 'pano' });
-    add(body, { k: 'range', path: 'image.exposure', label: 'Exposure', min: -5, max: 5, step: 0.1, lo: -30, hi: 30, fmt: v => (v === 0 ? 'automatic' : `${v > 0 ? '+' : ''}${v} stops`), hint: 'An .hdr picture holds more light than a screen shows: this picks how bright it comes out.', show: hdrNow });
-    add(body, { k: 'seg', path: 'image.tonemap', label: 'Bright parts', options: [['filmic', 'Filmic'], ['soft', 'Soft'], ['clip', 'Cut off']], hint: 'How light brighter than white is brought into range.', show: hdrNow });
-    add(body, { k: 'seg', path: 'image.bg', label: 'Background', options: [['alpha', 'Keep transparency'], ['key', 'Remove a colour'], ['none', 'Keep everything']] });
-    const keyRow = document.createElement('div');
-    keyRow.style.cssText = 'display:grid;grid-template-columns:auto 1fr;gap:12px;align-items:end';
-    body.appendChild(keyRow);
-    add(keyRow, { k: 'color', path: 'image.keyColor', label: 'Colour', show: () => s.image.bg === 'key' });
-    add(keyRow, { k: 'range', path: 'image.keyTolerance', label: 'Tolerance', min: 1, max: 60, step: 1, lo: 0, hi: 100, unit: '%', show: () => s.image.bg === 'key' });
-    add(body, { k: 'range', path: 'image.alphaCut', label: 'Edge cut-off', min: 0.05, max: 0.95, step: 0.05, lo: 0.01, hi: 1, scale: 100, fmt: v => `${Math.round(v * 100)}% opaque`, hint: 'How solid a pixel must be to get a block.', show: () => s.image.bg !== 'none' });
-    add(body, { k: 'range', path: 'image.brightness', label: 'Brightness', min: -1, max: 1, step: 0.05, lo: -1, hi: 1, scale: 100, fmt: v => (v > 0 ? '+' : '') + Math.round(v * 100) });
-    add(body, { k: 'range', path: 'image.contrast', label: 'Contrast', min: -0.8, max: 1, step: 0.05, lo: -0.95, hi: 3, scale: 100, fmt: v => (v > 0 ? '+' : '') + Math.round(v * 100) });
-    add(body, { k: 'range', path: 'image.saturation', label: 'Saturation', min: -1, max: 1.5, step: 0.05, lo: -1, hi: 5, scale: 100, fmt: v => (v > 0 ? '+' : '') + Math.round(v * 100) });
-    side.appendChild(el);
+    add(body, { ...PANO_TOGGLE, show: () => s.image.sample === 'upload' || s.image.sample === 'pano' }, sc);
+    add(body, { k: 'range', path: 'image.exposure', label: 'Exposure', min: -5, max: 5, step: 0.1, lo: -30, hi: 30, fmt: v => (v === 0 ? 'automatic' : `${v > 0 ? '+' : ''}${v} stops`), help: 'An .hdr picture holds more light than a screen shows: this picks how bright it comes out.', show: hdrNow }, sc);
+    add(body, { k: 'seg', path: 'image.tonemap', label: 'Bright parts', options: [['filmic', 'Filmic'], ['soft', 'Soft'], ['clip', 'Cut off']], help: 'How light that is brighter than white is brought into range.', show: hdrNow }, sc);
+    backgroundControls(body, sc);
+    const m = more(body, 'Adjust the picture');
+    add(m, { k: 'range', path: 'image.alphaCut', label: 'Edge cut-off', min: 0.05, max: 0.95, step: 0.05, lo: 0.01, hi: 1, scale: 100, fmt: v => `${Math.round(v * 100)}% solid`, help: 'How solid a pixel at the edge must be to get a block.', show: () => s.image.bg !== 'none' }, sc);
+    const signed = (v: number) => (v > 0 ? '+' : '') + Math.round(v * 100);
+    add(m, { k: 'range', path: 'image.brightness', label: 'Brightness', min: -1, max: 1, step: 0.05, lo: -1, hi: 1, scale: 100, fmt: signed }, sc);
+    add(m, { k: 'range', path: 'image.contrast', label: 'Contrast', min: -0.8, max: 1, step: 0.05, lo: -0.95, hi: 3, scale: 100, fmt: signed }, sc);
+    add(m, { k: 'range', path: 'image.saturation', label: 'Saturation', min: -1, max: 1.5, step: 0.05, lo: -1, hi: 5, scale: 100, fmt: signed }, sc);
+    root.appendChild(el);
   }
 
   // Viewing spot
   {
-    const { el, body } = section('Viewing spot');
-    const p = document.createElement('p');
-    p.className = 'hint';
-    p.style.margin = '0';
-    p.textContent = 'Where the viewer stands and looks. Directions use Minecraft\'s yaw and pitch, so the export\'s /tp command matches.';
-    body.appendChild(p);
-    // paste a facing straight from Minecraft (F3+C)
-    const f3 = document.createElement('div');
-    f3.className = 'ctl ctl-text';
-    f3.innerHTML = `<label for="f3c">Copy your spot and direction from Minecraft</label>
-      <input type="text" id="f3c" placeholder="Paste F3+C here: /execute in … tp @s x y z yaw pitch" spellcheck="false" autocomplete="off">
-      <p class="hint" id="f3c-hint">${esc(F3_HINT)}</p>`;
-    body.appendChild(f3);
-    const f3in = f3.querySelector('input')!;
-    f3in.addEventListener('input', () => applyFacing(f3in.value, false));
-    add(body, { k: 'toggle', path: 'view.snap', label: 'Round to the nearest block' });
-    const snapHint = document.createElement('p');
-    snapHint.className = 'hint';
-    snapHint.style.margin = '-6px 0 0';
-    body.appendChild(snapHint);
-    extraRefresh.push(() => { snapHint.textContent = spotText(); });
-    extraRefresh.push(() => {
-      // forget the pasted line once the direction is changed some other way (slider, undo, preset)
-      const f = parseFacing(f3in.value);
-      if (f3in.value && document.activeElement !== f3in && (!f || f.yaw !== s.view.yaw || f.pitch !== s.view.pitch)) {
-        f3in.value = '';
-        $('f3c-hint').textContent = F3_HINT;
-      }
-    });
-    const panoNote = document.createElement('p');
-    panoNote.className = 'hint';
-    panoNote.style.margin = '0';
-    panoNote.textContent = '360°: the middle of the panorama faces the yaw below. The picture lines up whichever way you look, so the pitch only sets where the export turns you, and FOV and size do not matter.';
+    const { el, body } = section('Viewing spot', true, SPOT_HELP);
+    body.appendChild(f3Box(sc, true));
+    add(body, SNAP, sc);
+    const panoNote = Object.assign(document.createElement('p'), { className: 'note', textContent: PANO_NOTE });
     body.appendChild(panoNote);
-    extraRefresh.push(() => { panoNote.hidden = !s.image.pano; });
-    add(body, { k: 'range', path: 'view.yaw', label: 'Facing (yaw)', min: -180, max: 180, step: 1, wrap: true, fmt: v => `${v}° ${compass(v)}`, hint: 'Facing south or north shows the brighter block sides (80%), east or west the darker ones (60%).' });
-    add(body, { k: 'range', path: 'view.pitch', label: 'Looking (pitch)', min: -89, max: 89, step: 1, lo: -89, hi: 89, fmt: v => `${v}° ${v < 0 ? 'up' : v > 0 ? 'down' : 'level'}` });
-    add(body, { k: 'range', path: 'view.fov', label: 'Minecraft FOV', min: 30, max: 110, step: 1, int: true, lo: 5, hi: 170, fmt: v => (v === 70 ? '70 (Normal)' : v === 110 ? '110 (Quake Pro)' : String(v)), hint: 'Use the same FOV in Options, with FOV Effects at 0%.', show: () => !s.image.pano });
-    add(body, { k: 'range', path: 'view.size', label: 'Picture size', min: 0.15, max: 1, step: 0.01, lo: 0.02, hi: 10, scale: 100, fmt: v => `${Math.round(v * 100)}% of the screen`, hint: 'Of the height of a 16:9 game window, or of its width when the picture is wider than that.', show: () => !s.image.pano });
-    add(body, { k: 'range', path: 'view.offsetX', label: 'Move picture sideways', min: -0.6, max: 0.6, step: 0.01, lo: -10, hi: 10, scale: 100, fmt: v => (v === 0 ? 'centred' : `${Math.round(v * 100)}%`), show: () => !s.image.pano });
-    add(body, { k: 'range', path: 'view.offsetY', label: 'Move picture up / down', min: -0.5, max: 0.5, step: 0.01, lo: -10, hi: 10, scale: 100, fmt: v => (v === 0 ? 'centred' : `${Math.round(v * 100)}%`), show: () => !s.image.pano });
-    add(body, { k: 'seg', path: 'view.eye', label: 'Viewer', options: [['stand', 'Standing (eye 1.62)'], ['sneak', 'Sneaking (eye 1.27)']] });
-    side.appendChild(el);
+    sc.extra.push(() => { panoNote.hidden = !s.image.pano; });
+    add(body, YAW, sc);
+    add(body, PITCH, sc);
+    add(body, SIZE, sc);
+    add(body, FOV, sc);
+    const m = more(body);
+    const shift = (v: number) => (v === 0 ? 'centred' : `${Math.round(v * 100)}%`);
+    add(m, { k: 'range', path: 'view.offsetX', label: 'Move picture sideways', min: -0.6, max: 0.6, step: 0.01, lo: -10, hi: 10, scale: 100, fmt: shift, help: 'Moves the picture away from the middle of the screen, in screen heights.', show: () => !s.image.pano }, sc);
+    add(m, { k: 'range', path: 'view.offsetY', label: 'Move picture up or down', min: -0.5, max: 0.5, step: 0.01, lo: -10, hi: 10, scale: 100, fmt: shift, show: () => !s.image.pano }, sc);
+    add(m, { k: 'seg', path: 'view.eye', label: 'Viewer', options: [['stand', 'Standing'], ['sneak', 'Sneaking']], help: 'Sneaking puts your eyes lower (1.27 instead of 1.62 blocks above your feet). Pick the one you will look with.' }, sc);
+    root.appendChild(el);
   }
 
-  // Layout
+  // Style
   {
-    const { el, body } = section('Layout');
-    const icons: Record<string, string> = {
-      shards: '<path d="M4 22l6-12 5 8zM16 8l8-3 2 9zM20 22l6-5 6 6zM30 9l6 2-3 6z"/>',
-      dust: '<rect x="5" y="8" width="3" height="3"/><rect x="13" y="16" width="5" height="5"/><rect x="24" y="6" width="4" height="4"/><rect x="31" y="18" width="3" height="3"/><rect x="20" y="22" width="2" height="2"/><rect x="9" y="22" width="2" height="2"/>',
-      layers: '<path d="M6 8h28M6 15h28M6 22h28"/>',
-      wave: '<path d="M3 16c5-8 9-8 14 0s9 8 14 0 6-6 6-6"/>',
-      relief: '<path d="M3 24l8-10 6 6 7-12 6 8 6-4v12z"/>',
-      floor: '<path d="M2 26l9-12h18l9 12z"/><path d="M14 20l6-4 6 4"/>',
-      room: '<path d="M8 4v18l-6 6M32 4v18l6 6M8 22h24"/>',
-      flat: '<rect x="8" y="6" width="24" height="18"/>',
-    };
-    const grid = document.createElement('div');
-    grid.className = 'presets';
-    grid.innerHTML = PRESETS.map(p => `<button type="button" class="preset" data-k="${p.key}" title="${esc(p.hint)}"><svg viewBox="0 0 40 30">${icons[p.key]}</svg>${esc(p.label)}</button>`).join('');
-    body.appendChild(grid);
-    const hint = document.createElement('p');
-    hint.className = 'preset-hint';
-    body.appendChild(hint);
-    grid.querySelectorAll<HTMLButtonElement>('.preset').forEach(b => b.addEventListener('click', () => {
-      const p = PRESETS.find(x => x.key === b.dataset.k)!;
-      change(() => p.apply(s.layout, s.view));
-    }));
-    extraRefresh.push(() => {
-      grid.querySelectorAll<HTMLButtonElement>('.preset').forEach(b => {
-        b.setAttribute('aria-pressed', String(b.dataset.k === s.layout.mode));
-        // a floor only fills the lower half of a 360° picture
-        b.disabled = s.image.pano && b.dataset.k === 'floor' && s.layout.mode !== 'floor';
-      });
-      const pr = PRESETS.find(x => x.key === s.layout.mode);
-      hint.textContent = !s.image.pano ? pr?.hint ?? ''
-        : s.layout.mode === 'room' ? 'A closed room all round you: the panorama on its walls, floor and ceiling'
-          : s.layout.mode === 'flat' ? 'The panorama on the walls of a big cube around you, all at one distance'
-            : s.layout.mode === 'floor' ? 'Only the lower half of a 360° picture reaches the floor: pick another layout'
-              : pr?.hint ?? '';
-    });
+    const { el, body } = section('Style', true, 'How the blocks are spread out between the near and the far distance. From the spot every style shows the picture; from anywhere else each looks different.');
+    body.appendChild(presetGrid(sc, false));
     const dist = (v: number) => `${v} blocks`;
-    add(body, { k: 'range', path: 'layout.near', label: 'Near distance', min: 3, max: 150, step: 1, lo: 2.5, fmt: dist, hint: 'Closest blocks. Close blocks look big, so they show less detail.', show: () => mode() !== 'flat' });
-    add(body, { k: 'range', path: 'layout.far', label: mode() === 'flat' ? 'Distance' : 'Far distance', min: 8, max: 250, step: 1, lo: 4, fmt: dist, hint: 'Furthest blocks. Further away means more blocks and more detail.' });
-    add(body, { k: 'range', path: 'layout.bias', label: 'Depth spread', min: -1, max: 1, step: 0.05, lo: -1, hi: 1, scale: 100, fmt: v => (v < -0.1 ? 'mostly near' : v > 0.1 ? 'mostly far' : 'even'), show: () => ['shards', 'dust', 'layers'].includes(mode()) });
-    add(body, { k: 'range', path: 'layout.pieces', label: 'Pieces', min: 2, max: 90, step: 1, int: true, lo: 1, hi: 2000, fmt: v => `${v} across the height`, hint: 'How finely the picture is cut up.', show: () => ['shards', 'layers'].includes(mode()) });
-    add(body, { k: 'seg', path: 'layout.shape', label: 'Piece shape', options: [['voronoi', 'Shards'], ['grid', 'Squares'], ['color', 'By colour']], show: () => ['shards', 'layers'].includes(mode()) });
-    add(body, { k: 'range', path: 'layout.tilt', label: 'Tilt pieces', min: 0, max: 1, step: 0.05, lo: 0, hi: 1, scale: 65, fmt: v => `${Math.round(v * 65)}° max`, show: () => mode() === 'shards' });
-    add(body, { k: 'range', path: 'layout.levels', label: 'Layers', min: 2, max: 12, step: 1, int: true, lo: 2, hi: 500, show: () => mode() === 'layers' });
-    add(body, { k: 'range', path: 'layout.noiseScale', label: 'Waves', min: 0.5, max: 8, step: 0.1, lo: 0.1, hi: 200, fmt: v => v.toFixed(1), show: () => mode() === 'wave' });
-    add(body, { k: 'toggle', path: 'layout.invert', label: 'Dark parts come closer', show: () => mode() === 'relief' });
-    add(body, { k: 'range', path: 'layout.detail', label: 'Protect detail', min: 0, max: 1, step: 0.05, lo: 0, hi: 1, scale: 100, fmt: v => `${Math.round(v * 100)}%`, hint: 'Keeps busy parts of the picture far away, where blocks are small. Only flat colour areas come close.', show: () => ['shards', 'dust', 'layers', 'wave'].includes(mode()) });
-    add(body, { k: 'range', path: 'layout.floorY', label: 'Floor level', min: -64, max: -1, step: 1, int: true, hi: -1, scale: -1, fmt: v => `${-v} below your feet`, hint: 'Stand high above the floor for a long, stretched painting.', show: () => !sky() });
-    add(body, { k: 'range', path: 'layout.roomDepth', label: 'Back wall', min: 6, max: 120, step: 1, lo: 2, fmt: dist, show: () => mode() === 'room' && !s.image.pano });
-    add(body, { k: 'range', path: 'layout.roomDepth', label: 'Room length', min: 6, max: 120, step: 1, lo: 4, fmt: dist, hint: 'Front to back wall, with you in the middle.', show: () => mode() === 'room' && s.image.pano });
-    add(body, { k: 'range', path: 'layout.roomWidth', label: 'Room width', min: 4, max: 120, step: 1, lo: 2, fmt: dist, show: () => mode() === 'room' });
-    add(body, { k: 'range', path: 'layout.ceiling', label: 'Ceiling', min: 3, max: 64, step: 1, int: true, lo: 3, fmt: v => `${v} above your feet`, show: () => mode() === 'room' && s.image.pano });
-    add(body, { k: 'toggle', path: 'layout.alignWalls', label: 'Walls follow the block grid', show: () => mode() === 'room' });
-    add(body, { k: 'range', path: 'layout.extrude', label: 'Thickness', min: 0, max: 30, step: 1, int: true, lo: 0, hi: 256, fmt: v => (v ? `${v} blocks behind` : 'off'), hint: 'Stretches every block back along the line of sight: spikes that point at the viewer.' });
-    const seedRow = document.createElement('div');
-    seedRow.className = 'seed-row';
-    body.appendChild(seedRow);
-    add(seedRow, { k: 'range', path: 'layout.seed', label: 'Variation', min: 1, max: 999, step: 1, int: true, lo: 1, hi: 999999, show: () => !['relief', 'flat', 'floor', 'room'].includes(mode()) });
+    add(body, { k: 'range', path: 'layout.near', label: 'Near distance', min: 3, max: 150, step: 1, lo: 2.5, fmt: dist, help: 'The closest blocks. Close blocks look big, so they show less detail.', show: () => mode() !== 'flat' }, sc);
+    add(body, { k: 'range', path: 'layout.far', label: 'Far distance', min: 8, max: 250, step: 1, lo: 4, fmt: dist, help: 'The furthest blocks. Further away means more blocks and more detail.' }, sc);
+    add(body, { k: 'range', path: 'layout.pieces', label: 'Pieces', min: 2, max: 90, step: 1, int: true, lo: 1, hi: 2000, fmt: v => `${v} across`, help: 'How finely the picture is cut up: pieces across its height.', show: () => ['shards', 'layers'].includes(mode()) }, sc);
+    add(body, { k: 'seg', path: 'layout.shape', label: 'Piece shape', options: [['voronoi', 'Shards'], ['grid', 'Squares'], ['color', 'By colour']], show: () => ['shards', 'layers'].includes(mode()) }, sc);
+    add(body, { k: 'range', path: 'layout.levels', label: 'Layers', min: 2, max: 12, step: 1, int: true, lo: 2, hi: 500, show: () => mode() === 'layers' }, sc);
+    add(body, { k: 'range', path: 'layout.noiseScale', label: 'Waves', min: 0.5, max: 8, step: 0.1, lo: 0.1, hi: 200, fmt: v => v.toFixed(1), help: 'How many waves go across the picture.', show: () => mode() === 'wave' }, sc);
+    add(body, { k: 'toggle', path: 'layout.invert', label: 'Dark parts come closer', show: () => mode() === 'relief' }, sc);
+    add(body, { k: 'range', path: 'layout.floorY', label: 'Floor level', min: -64, max: -1, step: 1, int: true, hi: -1, scale: -1, fmt: v => `${-v} below your feet`, help: 'Stand high above the floor for a long, stretched painting.', show: () => !sky() }, sc);
+    add(body, { k: 'range', path: 'layout.roomDepth', label: 'Back wall', min: 6, max: 120, step: 1, lo: 2, fmt: dist, show: () => mode() === 'room' && !s.image.pano }, sc);
+    add(body, { k: 'range', path: 'layout.roomDepth', label: 'Room length', min: 6, max: 120, step: 1, lo: 4, fmt: dist, help: 'Front to back wall, with you in the middle.', show: () => mode() === 'room' && s.image.pano }, sc);
+    add(body, { k: 'range', path: 'layout.roomWidth', label: 'Room width', min: 4, max: 120, step: 1, lo: 2, fmt: dist, show: () => mode() === 'room' }, sc);
+    add(body, { k: 'range', path: 'layout.ceiling', label: 'Ceiling', min: 3, max: 64, step: 1, int: true, lo: 3, fmt: v => `${v} above your feet`, show: () => mode() === 'room' && s.image.pano }, sc);
+    add(body, { k: 'toggle', path: 'layout.alignWalls', label: 'Walls follow the block grid', help: 'Keeps the walls straight along Minecraft\'s grid instead of square to your view.', show: () => mode() === 'room' }, sc);
+    const m = more(body);
+    add(m, { k: 'range', path: 'layout.bias', label: 'Depth spread', min: -1, max: 1, step: 0.05, lo: -1, hi: 1, scale: 100, fmt: v => (v < -0.1 ? 'mostly near' : v > 0.1 ? 'mostly far' : 'even'), help: 'Whether more blocks end up near you or far away.', show: () => ['shards', 'dust', 'layers'].includes(mode()) }, sc);
+    add(m, { k: 'range', path: 'layout.tilt', label: 'Tilt pieces', min: 0, max: 1, step: 0.05, lo: 0, hi: 1, scale: 65, fmt: v => `${Math.round(v * 65)}° at most`, show: () => mode() === 'shards' }, sc);
+    add(m, { k: 'range', path: 'layout.detail', label: 'Protect detail', min: 0, max: 1, step: 0.05, lo: 0, hi: 1, scale: 100, fmt: v => `${Math.round(v * 100)}%`, help: 'Keeps busy parts of the picture far away, where blocks are small. Only flat colour areas come close.', show: () => ['shards', 'dust', 'layers', 'wave'].includes(mode()) }, sc);
+    add(m, { k: 'range', path: 'layout.extrude', label: 'Thickness', min: 0, max: 30, step: 1, int: true, lo: 0, hi: 256, fmt: v => (v ? `${v} blocks behind` : 'off'), help: 'Stretches every block back along the line of sight: spikes that point at the viewer.' }, sc);
+    const seedRow = div('seed-row');
+    m.appendChild(seedRow);
+    const seedless = () => ['relief', 'flat', 'floor', 'room'].includes(mode());
+    add(seedRow, { k: 'range', path: 'layout.seed', label: 'Variation', min: 1, max: 999, step: 1, int: true, lo: 1, hi: 999999, help: 'Another number shuffles where the blocks go, with the same settings.', show: () => !seedless() }, sc);
     const dice = document.createElement('button');
     dice.type = 'button';
     dice.className = 'icon-btn';
@@ -700,83 +827,209 @@ function buildSide() {
     dice.innerHTML = '<svg viewBox="0 0 20 20"><rect x="3" y="3" width="14" height="14" rx="3"/><circle cx="7" cy="7" r="1" fill="currentColor"/><circle cx="13" cy="13" r="1" fill="currentColor"/><circle cx="10" cy="10" r="1" fill="currentColor"/></svg>';
     dice.addEventListener('click', () => change(() => { s.layout.seed = 1 + Math.floor(Math.random() * 999); }));
     seedRow.appendChild(dice);
-    extraRefresh.push(() => { dice.hidden = ['relief', 'flat', 'floor', 'room'].includes(mode()); });
-    side.appendChild(el);
+    sc.extra.push(() => { dice.hidden = seedless(); });
+    root.appendChild(el);
   }
 
   // Blocks
   {
-    const { el, body } = section('Blocks');
-    add(body, { k: 'select', path: 'blocks.version', label: 'Minecraft version', options: VERSIONS.map(v => [v.id, v.label]), hint: 'Newer blocks are left out for older versions. The exports use this version too.' });
-    const sub = document.createElement('p');
-    sub.className = 'sub';
-    sub.textContent = 'Block groups';
-    body.appendChild(sub);
-    const cats = document.createElement('div');
-    cats.className = 'cats';
-    body.appendChild(cats);
+    const { el, body } = section('Blocks', true, 'Which blocks the picture may be made of. Each spot of the picture gets the block whose colour matches best.');
+    add(body, VERSION, sc);
+    body.appendChild(blockSetControl(sc));
+    const th = helpPair('Pick your Minecraft .jar (in .minecraft/versions/<version>) or a resource pack .zip: the preview then shows real textures, and colours are matched to them. The file stays on your computer.', 'real textures');
+    const tex = div('tex-row', `<div class="row-btns"><button type="button" class="small-btn" id="tex-load">Show real textures…</button><button type="button" class="small-btn" id="tex-clear" hidden>Plain colours</button>${th.button}</div>${th.text}<p class="texinfo" id="tex-info" hidden></p>`);
+    body.appendChild(tex);
+    tex.querySelector('#tex-load')!.addEventListener('click', () => $<HTMLInputElement>('texfile').click());
+    tex.querySelector('#tex-clear')!.addEventListener('click', () => { texPack = null; viewer.setTextures(null); updateTexInfo(); schedule(true); });
+    const m = more(body, 'Pick block groups and single blocks');
+    const cats = div('cats');
+    m.appendChild(cats);
     const renderCats = () => {
       cats.innerHTML = CATEGORIES.map(c => {
         const n = BLOCKS.filter(b => b.cat === c.key && availableIn(b, s.blocks.version)).length;
         return n ? `<button type="button" class="chip" data-k="${c.key}" aria-pressed="${!!s.blocks.cats[c.key]}">${esc(c.label)}<small>${n}</small></button>` : '';
       }).join('');
-      cats.querySelectorAll<HTMLButtonElement>('.chip').forEach(b => b.addEventListener('click', () => change(() => { s.blocks.cats[b.dataset.k!] = !s.blocks.cats[b.dataset.k!]; })));
     };
-    const tools = document.createElement('div');
-    tools.className = 'row-btns';
-    tools.innerHTML = `<button type="button" class="small-btn" data-a="all">All groups</button><button type="button" class="small-btn" data-a="colour">Only concrete, wool, terracotta</button><button type="button" class="small-btn" data-a="reset">Default</button>`;
-    body.appendChild(tools);
-    tools.addEventListener('click', e => {
-      const a = (e.target as HTMLElement).closest<HTMLButtonElement>('button')?.dataset.a;
-      if (!a) return;
-      change(() => {
-        if (a === 'all') CATEGORIES.forEach(c => (s.blocks.cats[c.key] = c.key !== 'creative'));
-        if (a === 'colour') CATEGORIES.forEach(c => (s.blocks.cats[c.key] = ['concrete', 'wool', 'terracotta'].includes(c.key)));
-        if (a === 'reset') { s.blocks.cats = { ...DEFAULTS.blocks.cats }; s.blocks.off = []; }
-      });
+    cats.addEventListener('click', e => {
+      const k = (e.target as HTMLElement).closest<HTMLButtonElement>('.chip')?.dataset.k;
+      if (k) change(() => { s.blocks.cats[k] = !s.blocks.cats[k]; });
     });
-    const sub2 = document.createElement('p');
-    sub2.className = 'sub';
-    body.appendChild(sub2);
-    const gridEl = document.createElement('div');
-    gridEl.className = 'blockgrid';
+    const sub2 = Object.assign(document.createElement('p'), { className: 'sub' });
+    m.appendChild(sub2);
+    const gridEl = div('blockgrid');
     gridEl.setAttribute('aria-label', 'Blocks: click to switch one off or on');
-    body.appendChild(gridEl);
+    m.appendChild(gridEl);
     const renderGrid = () => {
       const list = BLOCKS.filter(b => s.blocks.cats[b.cat] && availableIn(b, s.blocks.version));
       const off = new Set(s.blocks.off);
       sub2.textContent = `${list.filter(b => !off.has(b.id)).length} blocks in use. Click one to leave it out.`;
       gridEl.innerHTML = list.map(b => `<button type="button" data-id="${b.id}" title="${esc(b.name)}" aria-label="${esc(b.name)}" aria-pressed="${!off.has(b.id)}" style="background:${swatch(b)}"></button>`).join('');
+      if (result) markUsedBlocks(result);
     };
     gridEl.addEventListener('click', e => {
       const id = (e.target as HTMLElement).closest<HTMLButtonElement>('button')?.dataset.id;
       if (!id) return;
       change(() => { s.blocks.off = s.blocks.off.includes(id) ? s.blocks.off.filter(x => x !== id) : [...s.blocks.off, id]; });
     });
-    extraRefresh.push(renderCats, renderGrid);
-    add(body, { k: 'toggle', path: 'blocks.shading', label: "Match Minecraft's face shading", hint: 'Minecraft draws block sides darker than tops. Turn this off if you play with shaders.' });
-    add(body, { k: 'range', path: 'blocks.calm', label: 'Prefer calm textures', min: 0, max: 1, step: 0.05, lo: 0, hi: 1, scale: 100, fmt: v => `${Math.round(v * 100)}%`, hint: 'Favours smooth blocks such as concrete over speckled ores and logs.' });
-    const tex = document.createElement('div');
-    tex.style.cssText = 'display:grid;gap:6px';
-    tex.innerHTML = `<div class="row-btns"><button type="button" class="small-btn" id="tex-load">Load textures from Minecraft…</button><button type="button" class="small-btn" id="tex-clear" hidden>Plain colours</button></div><p class="texinfo" id="tex-info">Pick your Minecraft .jar (in .minecraft/versions) or a resource pack .zip to see real textures. It stays on your computer.</p>`;
-    body.appendChild(tex);
-    tex.querySelector('#tex-load')!.addEventListener('click', () => $<HTMLInputElement>('texfile').click());
-    tex.querySelector('#tex-clear')!.addEventListener('click', () => { texPack = null; viewer.setTextures(null); updateTexInfo(); schedule(true); });
-    side.appendChild(el);
+    sc.extra.push(renderCats, renderGrid);
+    add(m, { k: 'toggle', path: 'blocks.shading', label: "Match Minecraft's shading", help: 'Minecraft draws the sides of blocks darker than their tops. Colours are matched for that. Turn it off if you play with shaders.' }, sc);
+    add(m, { k: 'range', path: 'blocks.calm', label: 'Prefer calm textures', min: 0, max: 1, step: 0.05, lo: 0, hi: 1, scale: 100, fmt: v => `${Math.round(v * 100)}%`, help: 'Favours smooth blocks such as concrete over speckled ores and logs.' }, sc);
+    root.appendChild(el);
   }
 
   // Clean-up
   {
-    const { el, body } = section('Clean-up and quality', false);
-    add(body, { k: 'range', path: 'cleanup.trim', label: 'Trim the outline', min: 0, max: 1, step: 0.05, lo: 0, hi: 1, scale: 100, fmt: v => (v ? `${Math.round(v * 100)}%` : 'off'), hint: 'Removes blocks that mostly stick out past the picture\'s edge, and fills the gap further back.' });
-    add(body, { k: 'toggle', path: 'cleanup.ground', label: 'Stop at the ground', hint: 'Off: the art goes wherever the sight lines go, also below your feet. On: nothing goes under the ground; where you look down at it, the picture is laid into it.', show: sky });
-    add(body, { k: 'range', path: 'cleanup.groundY', label: 'Ground', min: -64, max: 0, step: 1, int: true, hi: 0, scale: -1, fmt: v => (v === 0 ? 'at your feet' : `${-v} below your feet`), hint: 'Standing on a tower or a pole? Set how far down the ground is.', show: () => sky() && s.cleanup.ground });
-    add(body, { k: 'select', path: 'cleanup.platform', label: 'Mark the spot with', options: [['gold_block', 'Gold block under your feet'], ['sea_lantern', 'Sea lantern under your feet'], ['polished_andesite', 'Polished andesite under your feet'], ['glass', 'Glass under your feet'], ['barrier', 'Barrier under your feet (invisible)'], ['', 'Nothing']] });
-    add(body, { k: 'toggle', path: 'cleanup.keepHidden', label: 'Keep hidden blocks', hint: 'Blocks that are covered from the spot are normally left out. Keeping them makes it look fuller from the side.' });
-    add(body, { k: 'seg', path: 'quality', label: 'Precision', options: [['draft', 'Fast'], ['normal', 'Normal'], ['high', 'Fine']] });
-    side.appendChild(el);
+    const { el, body } = section('Clean-up and quality', false, 'Finishing touches. The defaults are fine for most pictures.');
+    add(body, { k: 'range', path: 'cleanup.trim', label: 'Trim the outline', min: 0, max: 1, step: 0.05, lo: 0, hi: 1, scale: 100, fmt: v => (v ? `${Math.round(v * 100)}%` : 'off'), help: 'Removes blocks that mostly stick out past the picture\'s edge, and fills the gap further back.' }, sc);
+    add(body, { k: 'toggle', path: 'cleanup.ground', label: 'Stop at the ground', help: 'Off: the art goes wherever the sight lines go, also below your feet. On: nothing goes under the ground; where you look down at it, the picture is laid into it.', show: sky }, sc);
+    add(body, { k: 'range', path: 'cleanup.groundY', label: 'Ground', min: -64, max: 0, step: 1, int: true, hi: 0, scale: -1, fmt: v => (v === 0 ? 'at your feet' : `${-v} below your feet`), help: 'Standing on a tower or a pole? Set how far down the ground is.', show: () => sky() && s.cleanup.ground }, sc);
+    add(body, { k: 'select', path: 'cleanup.platform', label: 'Mark the spot with', options: PLATFORMS.map(([id, l]) => [id, id ? `${l} under your feet` : l]), help: 'A block under your feet on the viewing spot, so you can find it again.' }, sc);
+    add(body, { k: 'toggle', path: 'cleanup.keepHidden', label: 'Keep hidden blocks', help: 'Blocks that are covered from the spot are normally left out. Keeping them makes it look fuller from the side.' }, sc);
+    add(body, { k: 'seg', path: 'quality', label: 'Precision', options: [['draft', 'Fast'], ['normal', 'Normal'], ['high', 'Fine']], help: 'Fine checks more sight lines: a little better, and slower to build.' }, sc);
+    root.appendChild(el);
   }
+
+  const f = document.createElement('footer');
+  f.className = 'side-foot';
+  f.innerHTML = `<p>Made by <a href="${SITE.authorUrl}" target="_blank" rel="noopener">${SITE.author}</a></p>
+    <p class="disclaimer">NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT.</p>`;
+  root.appendChild(f);
 }
+const PLATFORMS: [string, string][] = [['gold_block', 'Gold block'], ['sea_lantern', 'Sea lantern'], ['polished_andesite', 'Polished andesite'], ['glass', 'Glass'], ['barrier', 'Barrier (invisible)'], ['', 'Nothing']];
+
+// ---------- guided setup ----------
+// New visitors get the settings a few at a time; the editor has all of them. Skipping is always one click away.
+const UI_STORE = 'perspective-art.ui.v1';
+const uiPref: { guide: number | 'done' } = { guide: 0 };
+{
+  const u = parseStored(store.get(UI_STORE)) as Partial<typeof uiPref> | null;
+  if (u && (u.guide === 'done' || (typeof u.guide === 'number' && u.guide >= 0))) uiPref.guide = u.guide;
+}
+const saveUiPref = () => store.set(UI_STORE, JSON.stringify(uiPref));
+interface Step { label: string; title: string; lead: string; build(body: HTMLElement, sc: Scope): void }
+const STEPS: Step[] = [
+  {
+    label: 'Picture', title: 'Pick a picture', lead: 'The blocks will show this picture. Start with a sample, or use your own.',
+    build(body, sc) {
+      body.append(pictureTiles(sc), uploadRow());
+      textControls(body, sc);
+      add(body, { ...PANO_TOGGLE, show: () => s.image.sample === 'upload' }, sc);
+      backgroundControls(body, sc, () => s.image.sample === 'upload' && !s.image.pano);
+    },
+  },
+  {
+    label: 'Spot', title: 'Where will you stand?', lead: 'The picture only lines up from one spot. The easiest way is to copy it from Minecraft:',
+    build(body, sc) {
+      body.appendChild(div('', `<ol class="howto">
+        <li>In Minecraft, stand where people should look from, and face where the art should go.</li>
+        <li>Press <kbd>F3</kbd> + <kbd>C</kbd>. That copies where you are and where you look.</li>
+        <li>Click the box below and press <kbd>Ctrl</kbd> + <kbd>V</kbd>.</li></ol>`).firstElementChild!);
+      body.appendChild(f3Box(sc, false));
+      add(body, SNAP, sc);
+      const panoNote = Object.assign(document.createElement('p'), { className: 'note', textContent: PANO_NOTE });
+      body.appendChild(panoNote);
+      sc.extra.push(() => { panoNote.hidden = !s.image.pano; });
+      const m = more(body, 'No Minecraft at hand? Set it by hand');
+      m.appendChild(Object.assign(document.createElement('p'), { className: 'note', textContent: 'Or skip this step: then you build it wherever you stand, and the datapack turns you to face it.' }));
+      add(m, YAW, sc);
+      add(m, PITCH, sc);
+    },
+  },
+  {
+    label: 'Style', title: 'Choose a style', lead: 'From the spot every style shows your picture. They differ in how it looks from everywhere else: watch the preview.',
+    build(body, sc) {
+      body.appendChild(presetGrid(sc, true));
+      add(body, SIZE, sc);
+    },
+  },
+  {
+    label: 'Game', title: 'Match your game', lead: 'So every block exists in your version, and the picture fits your screen.',
+    build(body, sc) {
+      add(body, VERSION, sc);
+      add(body, FOV, sc);
+      body.appendChild(blockSetControl(sc));
+    },
+  },
+];
+let guideStep = 0;
+function showGuide(step: number) {
+  guideStep = Math.max(0, Math.min(STEPS.length, step));
+  const done = guideStep === STEPS.length;
+  uiPref.guide = done ? 'done' : guideStep; // reaching the end counts as done: the next visit opens the editor
+  saveUiPref();
+  $('editor').hidden = true;
+  const g = $('guide');
+  g.hidden = false;
+  guideScope = { rendered: [], extra: [] };
+  const next = done ? '' : `<button type="button" class="primary" data-go="next">${guideStep === STEPS.length - 1 ? 'Finish' : `Next: ${STEPS[guideStep + 1].label}`}${ICONS.next}</button>`;
+  g.innerHTML = `<div class="guide-top">
+      <div class="guide-row"><span class="guide-count">${done ? 'All set' : `Step ${guideStep + 1} of ${STEPS.length}`}</span><button type="button" class="link-btn" data-go="editor">Skip to the editor${ICONS.next}</button></div>
+      <ol class="steps" aria-label="Steps">${STEPS.map((st, i) => `<li><button type="button" data-step="${i}" class="${i < guideStep ? 'past' : ''}"${i === guideStep ? ' aria-current="step"' : ''}><span class="bar"></span>${esc(st.label)}</button></li>`).join('')}</ol>
+    </div>
+    <div class="guide-body"></div>
+    <div class="guide-foot">${guideStep > 0 ? '<button type="button" class="ghost-btn" data-go="back">Back</button>' : '<span></span>'}${next}</div>`;
+  const body = g.querySelector<HTMLElement>('.guide-body')!;
+  if (done) buildFinish(body);
+  else {
+    const st = STEPS[guideStep];
+    body.innerHTML = `<header class="guide-head"><h2 class="guide-title">${esc(st.title)}</h2><p class="guide-lead">${esc(st.lead)}</p></header>`;
+    st.build(body, guideScope);
+  }
+  refreshAll();
+  toTopOfSide();
+}
+function showEditor() {
+  uiPref.guide = 'done';
+  saveUiPref();
+  const g = $('guide');
+  g.hidden = true;
+  g.innerHTML = '';
+  guideScope = { rendered: [], extra: [] };
+  $('editor').hidden = false;
+  refreshAll();
+  toTopOfSide();
+}
+/** After a step change: the top of the column in view. */
+function toTopOfSide() {
+  const side = $('side');
+  if (!narrow.matches) { side.scrollTop = 0; return; }
+  // phones: the page scrolls, under the header and the preview that stay on top
+  const y = side.getBoundingClientRect().top + window.scrollY - $('stage').offsetHeight - 56;
+  if (window.scrollY > y) window.scrollTo({ top: y });
+}
+function buildFinish(body: HTMLElement) {
+  body.classList.add('done');
+  body.innerHTML = `<div class="done-mark">${ICONS.check}</div>
+    <h2 class="guide-title">Your art is ready</h2>
+    <p class="guide-lead" id="done-sum"></p>
+    <div class="done-try"><button type="button" class="pill" data-a="spot">Look from the spot</button><button type="button" class="pill" data-a="reveal">${ICONS.play}Play the reveal</button></div>
+    <button type="button" class="primary big" data-a="export">Export to Minecraft</button>
+    <button type="button" class="ghost-btn big" data-a="editor">Fine-tune in the editor</button>
+    <p class="note">The editor has every setting, with a ? next to each one that explains it.</p>`;
+  body.addEventListener('click', e => {
+    const a = (e.target as HTMLElement).closest<HTMLButtonElement>('[data-a]')?.dataset.a;
+    if (a === 'spot') viewer.setMode('spot');
+    else if (a === 'reveal') viewer.reveal();
+    else if (a === 'export') openExport();
+    else if (a === 'editor') showEditor();
+  });
+  updateDoneSummary();
+}
+function updateDoneSummary() {
+  const el = document.getElementById('done-sum');
+  if (!el) return;
+  if (!result?.count) { el.textContent = 'Building…'; return; }
+  const size = result.max.map((v, i) => v - result!.min[i] + 1).join(' × ');
+  el.textContent = `${result.count.toLocaleString()} blocks, ${size} large. Look at it from the spot: there the blocks line up into your picture.`;
+}
+$('guide').addEventListener('click', e => {
+  const b = (e.target as HTMLElement).closest<HTMLButtonElement>('[data-go],[data-step]');
+  if (!b) return;
+  if (b.dataset.step) showGuide(+b.dataset.step);
+  else if (b.dataset.go === 'next') showGuide(guideStep + 1);
+  else if (b.dataset.go === 'back') showGuide(guideStep - 1);
+  else if (b.dataset.go === 'editor') showEditor();
+});
 
 function markUsedBlocks(r: GenResult) {
   const used = new Set<string>();
@@ -790,7 +1043,8 @@ function updateTexInfo() {
   const clear = document.getElementById('tex-clear');
   if (!info || !clear) return;
   clear.hidden = !texPack;
-  if (texPack) info.textContent = `Showing ${texPack.layer.size} textures from ${texPack.name}. Colours are matched to these textures.`;
+  info.hidden = !texPack;
+  if (texPack) info.textContent = `Showing ${texPack.layer.size} textures from ${texPack.name}. Colours are matched to them.`;
 }
 $<HTMLInputElement>('texfile').addEventListener('change', async e => {
   const f = (e.target as HTMLInputElement).files?.[0];
@@ -872,12 +1126,53 @@ const tpOpts: TpOptions = { move: true, turn: true };
 }
 const cmd = (text: string) => `<div class="cmd"><code>${esc(text)}</code><button type="button" data-copy="${esc(text)}">Copy</button></div>`;
 
+// the format picked in the export window, remembered
+const EXPORT_STORE = 'perspective-art.export.v1';
+type Fmt = 'datapack' | 'schem' | 'litematic' | 'nbt' | 'mcfunction';
+const FORMATS: { k: Fmt; name: string; tag: string }[] = [
+  { k: 'datapack', name: 'Datapack', tag: 'No mods needed' },
+  { k: 'schem', name: 'WorldEdit', tag: '.schem file' },
+  { k: 'litematic', name: 'Litematica', tag: 'Build it by hand' },
+  { k: 'nbt', name: 'Structure', tag: 'Vanilla .nbt file' },
+  { k: 'mcfunction', name: 'Commands', tag: '.mcfunction file' },
+];
+let fmt: Fmt = 'datapack';
+{
+  const f = parseStored(store.get(EXPORT_STORE)) as { fmt?: string } | null;
+  if (f && FORMATS.some(x => x.k === f.fmt)) fmt = f.fmt as Fmt;
+}
+let exOptsOpen = false;
+const fileName = (f: Fmt, name: string) => (f === 'datapack' ? `${name}-datapack.zip` : `${name}.${f === 'schem' ? 'schem' : f}`);
+
+/** What you see from the spot, on the sky: the picture of the in-game view. */
+function viewCanvas(): HTMLCanvasElement {
+  const r = result!;
+  const c = document.createElement('canvas');
+  c.width = r.rw; c.height = r.rh;
+  const g = c.getContext('2d')!;
+  const gr = g.createLinearGradient(0, 0, 0, c.height);
+  gr.addColorStop(0, cssColor('--sky-top')); gr.addColorStop(1, cssColor('--sky-bot'));
+  g.fillStyle = gr; g.fillRect(0, 0, c.width, c.height);
+  const tmp = document.createElement('canvas');
+  tmp.width = c.width; tmp.height = c.height;
+  tmp.getContext('2d')!.putImageData(new ImageData(new Uint8ClampedArray(r.render), r.rw, r.rh), 0, 0);
+  g.drawImage(tmp, 0, 0);
+  return c;
+}
+let viewThumbOf: GenResult | null = null;
+let viewThumbUrl = '';
+function viewThumb() {
+  if (viewThumbOf !== result) { viewThumbOf = result; viewThumbUrl = viewCanvas().toDataURL('image/jpeg', 0.85); }
+  return viewThumbUrl;
+}
+
 function renderExport() {
   const body = $('export-body');
   if (!result || !result.count) {
-    body.innerHTML = '<p>Nothing to export yet: the build is empty.</p>';
+    body.innerHTML = '<p class="ex-empty">Nothing to export yet: the build is empty.</p>';
     return;
   }
+  const scroll = body.scrollTop;
   const o = exportOpts();
   const v = o.version;
   const off = placeOffset(buildData(), o.platform);
@@ -886,7 +1181,9 @@ function renderExport() {
   const stDir = singularFolders(v) ? 'structure' : 'structures';
   const toFolder = (!!local || canPickDir()) && folder.on;
   const verb = toFolder ? 'Save' : 'Download';
-  const animated = anim.on && animSupported(v) && hasPlaceTemplate(v);
+  const dp = fmt === 'datapack';
+  const moves = dp || fmt === 'mcfunction';
+  const animated = dp && anim.on && animSupported(v) && hasPlaceTemplate(v);
   const then = afterBuild(tpOpts);
   const blk = pastedBlock(s.view), spot = spotInWorld();
   const tpBack = spot ? `/tp @s ${xyz(spot)} ${o.yaw} ${o.pitch}` : tp;
@@ -896,131 +1193,160 @@ function renderExport() {
   const reach = Math.ceil(Math.max(...[0, 2].flatMap(a => [Math.abs(result!.min[a]), Math.abs(result!.max[a]) + 1])) / 16);
   const box = boxSize(buildData(), o.platform);
   const cells = box[0] * box[1] * box[2];
-  const tooDense = cells > DENSE_LIMIT;
-  const denseNote = tooDense ? `<p class="ex-warn">Too big for this format: it stores every block of its ${box.join(' × ')} box, air too (${Math.round(cells / 1e6)} million, the limit is ${DENSE_LIMIT / 1e6} million). Use the datapack.</p>` : '';
-  const loadNote = reach > 8 ? `<p>Every chunk under it must be loaded (it reaches ${reach} chunks away).</p>` : '';
-  const saveRow = local ? `
-    <div class="ex-save">
-      <div class="ex-save-head"><span class="lbl">Save files to</span>
-        <div class="seg" role="radiogroup" aria-label="Save files to">
-          <button type="button" role="radio" data-save="off" aria-checked="${!folder.on}">Downloads</button>
-          <button type="button" role="radio" data-save="on" aria-checked="${folder.on}">A folder</button>
-        </div></div>
-      <div class="ex-folder"${folder.on ? '' : ' hidden'}>
-        <input type="text" id="ex-dir" value="${esc(folder.dir)}" placeholder="${local.canPick ? 'Choose a folder, or paste its path' : 'Paste the folder path'}" spellcheck="false" autocomplete="off" aria-label="Folder">
-        ${local.canPick ? '<button type="button" class="ghost-btn" id="ex-pick">Choose…</button>' : ''}
-      </div>
-      <p class="hint" id="ex-dir-hint"${folder.on ? '' : ' hidden'}>${esc(folderHint())}</p>
-    </div>` : canPickDir() ? `
-    <div class="ex-save">
-      <div class="ex-save-head"><span class="lbl">Save files to</span>
-        <div class="seg" role="radiogroup" aria-label="Save files to">
-          <button type="button" role="radio" data-save="off" aria-checked="${!folder.on}">Downloads</button>
-          <button type="button" role="radio" data-save="on" aria-checked="${folder.on}">A folder</button>
-        </div></div>
-      <div class="ex-folder"${folder.on ? '' : ' hidden'}>
-        <input type="text" id="ex-dir-name" value="${esc(dirName())}" placeholder="No folder chosen yet" readonly aria-label="Folder">
-        <button type="button" class="ghost-btn" id="ex-pick-dir">${dirName() ? 'Change…' : 'Choose folder…'}</button>
-      </div>
-      <p class="hint" id="ex-dir-hint"${folder.on ? '' : ' hidden'}>${esc(dirHint())}</p>
-      <p class="hint"${folder.on ? '' : ' hidden'}>Chrome and Edge can't open folders inside AppData, where Minecraft keeps .minecraft by default. For a world there, use Downloads, or run the app on your computer with run.bat, which can save anywhere.</p>
-    </div>` : '<p class="hint" style="margin:0">Saving straight into a folder works in Chrome and Edge on a computer. Here the files go to your downloads.</p>';
+  const dense = cells > DENSE_LIMIT && (fmt === 'schem' || fmt === 'litematic');
+  const file = fileName(fmt, o.name);
+  const pano = s.image.pano;
+
+  // 3: what to do in Minecraft, for the picked format
+  const stand = blk ? `Stand in block <b>${blk.join(' ')}</b>, where you pressed F3+C` : 'Stand in the block you want to look from';
+  const look = pano
+    ? 'Press <b>F1</b> to hide the hand and look around.'
+    : `In Options, set <b>FOV ${o.fov}</b> and FOV Effects to 0%. Press <b>F1</b> to hide the hand${s.view.eye === 'sneak' ? ' and sneak' : ''}, and look.`;
+  const goSpot = `Step onto the spot, facing the art:${cmd(tpBack)}`;
+  const steps: string[] = [];
+  const againLabel = spot ? 'Back to the spot later, from anywhere in that world:' : 'Back to the middle of your block, facing the art:';
+  let after = `${againLabel}${cmd(tpBack)}`;
+  if (dp) {
+    const folderHelp = helpPair('In Minecraft: Singleplayer, pick the world, Edit, Open World Folder. The datapacks folder is in there.', 'the datapacks folder');
+    steps.push(`Put <b>${esc(file)}</b> in your world's <b>datapacks</b> folder ${folderHelp.button} and run <code>/reload</code>.${folderHelp.text}`);
+    steps.push(`${stand}, in creative or spectator, and run:${cmd(`/function perspective:${o.name}`)}<span class="step-note">It builds the art${animated ? ' with the animation' : ''}${then ? `, ${then}` : ''}.</span>`);
+    if (!tpOpts.move || !tpOpts.turn) steps.push(goSpot);
+    if (hasPlaceTemplate(v)) after = `Undo it from the same spot with <code>/function perspective:${esc(o.name)}_clear</code>. ` + after;
+  } else if (fmt === 'schem') {
+    steps.push(`Put <b>${esc(file)}</b> in <b>config/worldedit/schematics</b> (mod) or <b>plugins/WorldEdit/schematics</b> (server).`);
+    steps.push(`${stand} and run:${cmd(`//schem load ${o.name}`)}${cmd('//paste -a')}<span class="step-note"><code>-a</code> skips air, so the terrain around it stays.</span>`);
+    steps.push(goSpot);
+  } else if (fmt === 'litematic') {
+    steps.push(`Put <b>${esc(file)}</b> in <b>.minecraft/schematics</b>.`);
+    steps.push(`${stand}, open Litematica with <kbd>M</kbd>, click <b>Load Schematics</b>, pick it and click <b>Load Schematic</b>. It is placed lined up with your feet.`);
+    steps.push('Build it block by block with the material list and Easy Place, or paste it in creative.');
+    steps.push(goSpot);
+  } else if (fmt === 'nbt') {
+    steps.push(`Put <b>${esc(file)}</b> in <b>&lt;world&gt;/generated/minecraft/${stDir}/</b>.`);
+    steps.push(`${stand} and run:${cmd(`/execute align xyz run place template minecraft:${o.name} ${relCoords(off)}`)}${reach > 8 ? `<span class="step-note">Every chunk under it must be loaded: it reaches ${reach} chunks away.</span>` : ''}`);
+    steps.push(goSpot);
+  } else {
+    steps.push(`Put <b>${esc(file)}</b> in the <b>${singularFolders(v) ? 'function' : 'functions'}</b> folder of a datapack of your own. Every line is a <code>setblock</code> or <code>fill</code> relative to the block you run it from.`);
+    steps.push(`${stand} and run it with <code>/function</code>.${then ? `<span class="step-note">At the end it ${then.replace(/^then /, '')}.</span>` : ''}${reach > 8 ? `<span class="step-note">Every chunk under it must be loaded: it reaches ${reach} chunks away.</span>` : ''}`);
+    if (!tpOpts.move || !tpOpts.turn) steps.push(goSpot);
+  }
+  steps.push(look);
+  if (steps.some(x => x.includes(esc(tpBack)))) after = after.slice(0, after.indexOf(againLabel)).trim();
+
+  // good to know: only what applies to this build
+  const notes: string[] = [];
+  if (blk && !s.view.snap) notes.push(`It lines up from exactly ${xyz(pastedFeet(s.view)!)}, not from the middle of the block. The /tp takes you there.`);
+  if (result.ground < 0 && result.ground > -1e8) notes.push(`<b>Stand ${-result.ground} block${result.ground === -1 ? '' : 's'} above flat ground</b> (on a pillar, or flying) when you place it: the art expects the ground that far below your feet${sky() ? '' : ' and lays its floor into it'}. You can change it in the editor, under ${sky() ? 'Clean-up, Ground' : 'Style, Floor level'}.`);
+  if (result.ground < -1e8 && result.min[1] < -1) notes.push(`The art reaches <b>${-result.min[1]} blocks below your feet</b>. Place it where that space is open (high up, at a cliff, over a valley or the sea), or the terrain hides that part.`);
+  if (hi < lo) notes.push(`<b>Too tall for a world:</b> the art is ${tall} blocks tall and a world is 384 (y −64 to 319), so part of it is cut off. Use a shorter far distance, a smaller picture or look more level.`);
+  else notes.push(`It fits in the world when you stand between <b>y ${lo}</b> and <b>y ${hi}</b>.`);
+  if (reach > 12) notes.push(`It reaches <b>${reach} chunks</b> away${reach > 32 ? ', more than the 32 chunks Minecraft can show: the far part stays invisible (a mod like Distant Horizons may show it)' : `: set Render Distance to at least ${reach} to see all of it`}.${dp ? ' The datapack loads those chunks itself while it builds.' : ''}`);
+  if (pano && o.platform && o.platform !== 'barrier') notes.push('360°: looking straight down, you see the block under your feet. Mark the spot with a barrier (invisible) under Options to keep the bottom of the panorama clear.');
+  if (result.count > 60000) notes.push(`This is a big build (${result.count.toLocaleString()} blocks). It works, but placing it takes a while.`);
+
+  const platLabel = PLATFORMS.find(p => p[0] === o.platform)?.[1] ?? 'Nothing';
+  const optSum = [
+    o.platform ? `${platLabel.replace(/ \(invisible\)/, '')} under the spot` : 'Spot not marked',
+    moves ? (tpOpts.move && tpOpts.turn ? 'takes you to the spot' : tpOpts.move ? 'moves you to the spot' : tpOpts.turn ? 'turns you to the art' : 'leaves you where you are') : '',
+    dp && animSupported(v) ? (anim.on ? 'animated' : 'not animated') : '',
+  ].filter(Boolean).join(' · ');
+  const platHelp = helpPair('A block under your feet on the viewing spot, so you can find the spot again. A barrier is invisible.', 'marking the spot');
+
   body.innerHTML = `
-    <div class="ex-top">
-      <label>Name<input type="text" id="ex-name" value="${esc(o.name)}" maxlength="40" spellcheck="false"></label>
-      <label>Minecraft version<select id="ex-ver">${VERSIONS.map(x => `<option value="${x.id}"${x.id === v.id ? ' selected' : ''}>${esc(x.label)}</option>`).join('')}</select></label>
-      <label>Mark the spot<select id="ex-plat">${[['gold_block', 'Gold block'], ['sea_lantern', 'Sea lantern'], ['polished_andesite', 'Polished andesite'], ['glass', 'Glass'], ['barrier', 'Barrier (invisible)'], ['', 'Nothing']].map(([id, l]) => `<option value="${id}"${id === o.platform ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
+    <div class="ex-sum">
+      <img class="ex-view" src="${viewThumb()}" alt="The art seen from the spot">
+      <div class="ex-sum-txt">
+        <b>${result.count.toLocaleString()} blocks</b>
+        <span>${size} blocks large</span>
+        <label class="ex-ver">For Minecraft <select id="ex-ver">${VERSIONS.map(x => `<option value="${x.id}"${x.id === v.id ? ' selected' : ''}>${esc(x.label)}</option>`).join('')}</select></label>
+      </div>
     </div>
-    <p class="hint" style="margin:-6px 0 0">${result.count.toLocaleString()} blocks, ${size} blocks large. Every format is lined up so that <b>the block you stand in becomes the viewing spot</b>.</p>
-    ${blk ? `<p class="ex-note">Build it from where you pressed F3+C: <b>stand in block ${blk.join(' ')}</b> when you run the datapack or paste it.${s.view.snap ? '' : ` The art lines up from exactly ${xyz(pastedFeet(s.view)!)}, and the /tp below takes you there.`}</p>` : ''}
-    ${result.ground < 0 && result.ground > -1e8 ? `<p class="ex-note"><b>Stand ${-result.ground} block${result.ground === -1 ? '' : 's'} above flat ground</b> (on a pillar, or flying in creative or spectator) when you place it: the art expects the ground that far below your feet${s.layout.mode === 'floor' || s.layout.mode === 'room' ? ' and lays its floor into it' : ''}. Change this under Layout${s.layout.mode === 'floor' || s.layout.mode === 'room' ? ' (Floor level)' : ' or Clean-up (Ground)'}.</p>` : ''}
-    ${result.ground < -1e8 && result.min[1] < -1 ? `<p class="ex-note">The art reaches <b>${-result.min[1]} blocks below your feet</b>. Place it where that space is open (high up, at a cliff edge, over a valley or the sea), or the terrain hides that part.</p>` : ''}
-    ${hi < lo
-      ? `<p class="ex-note"><b>Too tall for a world:</b> the art is ${tall} blocks tall and a world is 384 (y −64 to 319), so part of it is cut off. Use a shorter far distance, a smaller picture or look more level.</p>`
-      : `<p class="hint" style="margin:0">Fits in the world when you stand between <b>y ${lo} and y ${hi}</b>.</p>`}
-    ${reach > 12 ? `<p class="ex-note">It reaches <b>${reach} chunks</b> away${reach > 32 ? ', more than the 32 chunks Minecraft can show: the far part stays invisible (a mod like Distant Horizons may show it)' : `: set Render Distance to at least ${reach} to see all of it`}. The datapack loads those chunks itself while it builds.</p>` : ''}
-    ${s.image.pano && o.platform && o.platform !== 'barrier' ? `<p class="ex-note">360°: looking straight down you see the block you stand on. <b>Mark the spot</b> with a barrier (invisible) to keep the bottom of the panorama clear.</p>` : ''}
-    ${saveRow}
-    <section class="ex-tp" id="ex-tp"></section>
-    <section class="ex-anim" id="ex-anim"></section>
-    <div class="formats">
-      <section class="fmt rec">
-        <h3>Datapack <small>vanilla, one command</small></h3>
-        <p>No mods. ${animated ? '<b>Animated:</b> the blocks glide into place, then turn into real blocks' : hasPlaceTemplate(v) ? 'Builds the art' : 'Builds the art with setblock commands (1.16–1.18)'}${then ? `, ${then}` : ''}.</p>
-        <ol>
-          <li>Put the .zip in your world's <b>datapacks</b> folder and run <code>/reload</code>.</li>
-          <li>Stand on the spot (creative or spectator), then run:</li>
-        </ol>
-        ${cmd(`/function perspective:${o.name}`)}
-        ${hasPlaceTemplate(v) ? `<p>Undo from the same spot: <code>/function perspective:${esc(o.name)}_clear</code></p>` : ''}
-        <button type="button" class="primary" data-x="datapack">${verb} datapack</button>
-      </section>
-      <section class="fmt">
-        <h3>WorldEdit <small>.schem</small></h3>
-        <p>WorldEdit 7.2+ or FastAsyncWorldEdit.</p>
-        <ol>
-          <li>Put it in <b>config/worldedit/schematics</b> (mod) or <b>plugins/WorldEdit/schematics</b> (server).</li>
-          <li>Stand on the spot and run:</li>
-        </ol>
-        ${cmd(`//schem load ${o.name}`)}${cmd('//paste -a')}
-        <p><code>-a</code> skips air, so the terrain stays.</p>
-        ${denseNote}<button type="button" class="ghost-btn" data-x="schem"${tooDense ? ' disabled' : ''}>${verb} .schem</button>
-      </section>
-      <section class="fmt">
-        <h3>Litematica <small>.litematic</small></h3>
-        <p>For building by hand in survival, or pasting in creative.</p>
-        <ol>
-          <li>Put it in <b>.minecraft/schematics</b>.</li>
-          <li>Stand on the spot, open Litematica (M), <b>Load Schematics</b>, pick it and press <b>Load Schematic</b>. It is placed lined up at your feet.</li>
-          <li>Use the material list and Easy Place, or paste it in creative.</li>
-        </ol>
-        ${denseNote}<button type="button" class="ghost-btn" data-x="litematic"${tooDense ? ' disabled' : ''}>${verb} .litematic</button>
-      </section>
-      <section class="fmt">
-        <h3>Structure <small>.nbt</small></h3>
-        <p>Vanilla structure file, for your own datapacks or tools.</p>
-        <ol>
-          <li>Put it in <b>&lt;world&gt;/generated/minecraft/${stDir}/</b>.</li>
-          <li>Stand on the spot and run:</li>
-        </ol>
-        ${cmd(`/execute align xyz run place template minecraft:${o.name} ${relCoords(off)}`)}
-        ${loadNote}
-        <button type="button" class="ghost-btn" data-x="nbt">${verb} .nbt</button>
-      </section>
-      <section class="fmt">
-        <h3>Commands <small>.mcfunction</small></h3>
-        <p>Plain <code>setblock</code> and <code>fill</code> lines relative to your block, for your own datapack or command setup${tpOpts.move || tpOpts.turn ? ', with the /tp at the end' : ''}.</p>
-        ${loadNote}
-        <button type="button" class="ghost-btn" data-x="mcfunction">${verb} commands</button>
-      </section>
-    </div>
-    <div class="tips">
-      <h3>Then look from the spot</h3>
-      ${cmd(tpBack)}
-      <ul>
-        <li>${spot ? `This puts you on your spot from F3+C, ${s.view.snap ? `the middle of block ${blk!.join(' ')}` : `exactly ${xyz(spot)}`}, from anywhere in that world,` : 'This puts you in the middle of your block,'} facing the art (yaw ${o.yaw}, pitch ${o.pitch}).</li>
-        <li>Options: <b>FOV ${o.fov}</b>, FOV Effects 0%, View Bobbing off. Press <b>F1</b> to hide the hand.</li>
-        <li>Stand${s.view.eye === 'sneak' ? ' and sneak' : ', do not sneak'}: the picture is lined up for a ${s.view.eye === 'sneak' ? 'sneaking' : 'standing'} eye height. Spectator mode is the easiest.</li>
-        <li>Keep the art within your render distance, so all of it is loaded.</li>
-      </ul>
-    </div>
-    <div class="ex-more">
-      <button type="button" class="small-btn" data-x="materials">Material list (.csv)</button>
-      <button type="button" class="small-btn" data-x="png">Picture of the in-game view (.png)</button>
-    </div>
+    <section class="ex-step">
+      <h3><span class="num">1</span>How do you want to build it?</h3>
+      <div class="fmt-pick" role="radiogroup" aria-label="Format">${FORMATS.map(f => `<button type="button" role="radio" class="fmt-opt" data-f="${f.k}" aria-checked="${f.k === fmt}"><b>${f.name}</b><small>${f.tag}</small>${f.k === 'datapack' ? '<span class="tag">Easiest</span>' : ''}</button>`).join('')}</div>
+      <p class="fmt-about">${formatAbout(fmt, v)}</p>
+    </section>
+    <section class="ex-step">
+      <h3><span class="num">2</span>Save it</h3>
+      <div class="ex-row">
+        <label class="ex-name">File name<input type="text" id="ex-name" value="${esc(o.name)}" maxlength="40" spellcheck="false"></label>
+        ${saveRowHtml()}
+      </div>
+      <div class="ex-opts">
+        <button type="button" class="more-btn" id="ex-opts-btn" aria-expanded="${exOptsOpen}" aria-controls="ex-opts-body"><span>Options</span><small>${esc(optSum)}</small><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6l4 4 4-4"/></svg></button>
+        <div class="ex-opts-body" id="ex-opts-body"${exOptsOpen ? '' : ' hidden'}>
+          <div class="ctl ctl-select"><div class="ctl-head"><span class="ctl-lbl"><label for="ex-plat">Mark the spot with</label>${platHelp.button}</span></div>
+            <select id="ex-plat">${PLATFORMS.map(([id, l]) => `<option value="${id}"${id === o.platform ? ' selected' : ''}>${l}</option>`).join('')}</select>${platHelp.text}</div>
+          ${moves ? '<div class="ex-tp" id="ex-tp"></div>' : ''}
+          ${dp ? '<div class="ex-anim" id="ex-anim"></div>' : ''}
+        </div>
+      </div>
+      ${dense ? `<p class="ex-warn">Too big for this format: it stores every block of its ${box.join(' × ')} box, air too (${Math.round(cells / 1e6)} million, the limit is ${DENSE_LIMIT / 1e6} million). Use the datapack.</p>` : ''}
+      <button type="button" class="primary ex-go" data-x="${fmt}"${dense ? ' disabled' : ''}>${verb} ${esc(file)}</button>
+    </section>
+    <section class="ex-step">
+      <h3><span class="num">3</span>Build it in Minecraft</h3>
+      <ol class="howto">${steps.map(x => `<li>${x}</li>`).join('')}</ol>
+      ${after ? `<div class="ex-small">${after}</div>` : ''}
+    </section>
+    ${notes.length ? `<section class="ex-notes"><h3>Good to know</h3><ul>${notes.map(n => `<li>${n}</li>`).join('')}</ul></section>` : ''}
+    <div class="ex-foot"><span>Also:</span><button type="button" class="small-btn" data-x="materials">Material list (.csv)</button><button type="button" class="small-btn" data-x="png">Picture of the view (.png)</button></div>
     <p class="disclaimer">Not an official Minecraft product. Not approved by or associated with Mojang or Microsoft.</p>`;
+  body.querySelectorAll<HTMLButtonElement>('[data-f]').forEach(b => b.addEventListener('click', () => {
+    fmt = b.dataset.f as Fmt;
+    store.set(EXPORT_STORE, JSON.stringify({ fmt }));
+    renderExport();
+  }));
   const nameInp = body.querySelector<HTMLInputElement>('#ex-name')!;
   nameInp.addEventListener('change', () => { exportNameValue = nameInp.value; renderExport(); });
   body.querySelector<HTMLSelectElement>('#ex-ver')!.addEventListener('change', e => change(() => { s.blocks.version = (e.target as HTMLSelectElement).value; }));
   body.querySelector<HTMLSelectElement>('#ex-plat')!.addEventListener('change', e => change(() => { s.cleanup.platform = (e.target as HTMLSelectElement).value; }));
+  const optBtn = body.querySelector<HTMLButtonElement>('#ex-opts-btn')!;
+  optBtn.addEventListener('click', () => {
+    exOptsOpen = !exOptsOpen;
+    optBtn.setAttribute('aria-expanded', String(exOptsOpen));
+    $('ex-opts-body').hidden = !exOptsOpen;
+  });
   if (local) wireSaveRow(body); else wireDirRow(body);
-  renderTpPanel(body.querySelector<HTMLElement>('#ex-tp')!, o);
-  renderAnimPanel(body.querySelector<HTMLElement>('#ex-anim')!, v);
+  const tpBox = body.querySelector<HTMLElement>('#ex-tp');
+  if (tpBox) renderTpPanel(tpBox, o);
+  const animBox = body.querySelector<HTMLElement>('#ex-anim');
+  if (animBox) renderAnimPanel(animBox, v);
+  body.scrollTop = scroll;
+}
+function formatAbout(f: Fmt, v: ReturnType<typeof versionById>) {
+  if (f === 'datapack') return `Works in plain Minecraft, no mods: one command builds it${hasPlaceTemplate(v) ? '' : ' (with setblock commands in 1.16 to 1.18)'}${animSupported(v) && hasPlaceTemplate(v) ? ', and it can animate the blocks into place' : ''}.`;
+  if (f === 'schem') return 'For WorldEdit 7.2 or newer, or FastAsyncWorldEdit, as a mod or on a server.';
+  if (f === 'litematic') return 'For the Litematica mod: it shows a see-through copy of the build, so you can place the blocks yourself in survival, or paste it in creative.';
+  if (f === 'nbt') return 'A vanilla structure file, placed with /place template. For your own datapacks and tools.';
+  return 'Plain setblock and fill commands, to use in your own datapack or command setup.';
+}
+/** "Save to: Downloads / A folder", with the folder when one is used. */
+function saveRowHtml() {
+  const seg = `<div class="seg" role="radiogroup" aria-label="Save to">
+      <button type="button" role="radio" data-save="off" aria-checked="${!folder.on}">Downloads</button>
+      <button type="button" role="radio" data-save="on" aria-checked="${folder.on}">A folder</button>
+    </div>`;
+  if (local) {
+    return `<div class="ex-save"><span class="lbl">Save to</span>${seg}</div>
+      <div class="ex-folder"${folder.on ? '' : ' hidden'}>
+        <input type="text" id="ex-dir" value="${esc(folder.dir)}" placeholder="${local.canPick ? 'Choose a folder, or paste its path' : 'Paste the folder path'}" spellcheck="false" autocomplete="off" aria-label="Folder">
+        ${local.canPick ? '<button type="button" class="ghost-btn" id="ex-pick">Choose…</button>' : ''}
+        <p class="note" id="ex-dir-hint">${esc(folderHint())}</p>
+      </div>`;
+  }
+  if (!canPickDir()) return '<p class="note ex-save-note">The file goes to your downloads. Chrome and Edge on a computer can also save straight into a folder.</p>';
+  const h = helpPair('Chrome and Edge can\'t open folders inside AppData, where Minecraft keeps .minecraft by default. For a world there, use Downloads, or run the app on your computer with run.bat, which can save anywhere.', 'saving into a folder');
+  return `<div class="ex-save"><span class="lbl">Save to</span>${seg}</div>
+    <div class="ex-folder"${folder.on ? '' : ' hidden'}>
+      <input type="text" id="ex-dir-name" value="${esc(dirName())}" placeholder="No folder chosen yet" readonly aria-label="Folder">
+      <button type="button" class="ghost-btn" id="ex-pick-dir">${dirName() ? 'Change…' : 'Choose folder…'}</button>${h.button}
+      <p class="note" id="ex-dir-hint">${esc(dirHint())}</p>${h.text}
+    </div>`;
 }
 
 // ---------- export: what happens to you after building ----------
 function renderTpPanel(box: HTMLElement, o: ExportOptions) {
-  box.innerHTML = `<h3>After building <small>datapack and .mcfunction</small></h3>`;
   const binder = {
     get: (p: string) => tpOpts[p as keyof TpOptions],
     set(p: string, val: unknown) {
@@ -1030,8 +1356,8 @@ function renderTpPanel(box: HTMLElement, o: ExportOptions) {
     },
   };
   const list: Ctl[] = [
-    { k: 'toggle', path: 'move', label: 'Teleport me to the viewing spot', hint: 'The middle of the block you run it from, feet on its floor: exactly where the picture lines up.' },
-    { k: 'toggle', path: 'turn', label: 'Turn me to look at the art', hint: `Sets your direction to yaw ${o.yaw}, pitch ${o.pitch}.` },
+    { k: 'toggle', path: 'move', label: 'Afterwards, teleport me to the spot', help: 'To the middle of the block you ran it from, feet on its floor: exactly where the picture lines up.' },
+    { k: 'toggle', path: 'turn', label: 'Afterwards, turn me to the art', help: `Sets your direction to yaw ${o.yaw}, pitch ${o.pitch}.` },
   ];
   for (const c of list) box.appendChild(renderControl(c, binder).el);
 }
@@ -1040,8 +1366,8 @@ function renderTpPanel(box: HTMLElement, o: ExportOptions) {
 // The browser's folder (public site, Chrome/Edge): picked once, remembered, written with permission.
 function dirHint() {
   return dirName()
-    ? 'Every file goes straight into this folder. A file with the same name is replaced, so after exporting again a /reload is enough.'
-    : 'Choose the folder once, for example a world\'s datapacks folder. The browser remembers it and asks before it saves there.';
+    ? 'Files go straight into this folder. One with the same name is replaced, so after exporting again a /reload is enough.'
+    : 'Choose it once, for example a world\'s datapacks folder. The browser remembers it.';
 }
 function refreshDirRow() {
   const inp = document.getElementById('ex-dir-name') as HTMLInputElement | null;
@@ -1071,31 +1397,28 @@ async function prepareDir(): Promise<boolean> {
   return false;
 }
 function wireDirRow(body: HTMLElement) {
-  const row = body.querySelector<HTMLElement>('.ex-save');
-  if (!row) return;
-  row.querySelectorAll<HTMLButtonElement>('[data-save]').forEach(b => b.addEventListener('click', async () => {
+  body.querySelectorAll<HTMLButtonElement>('[data-save]').forEach(b => b.addEventListener('click', async () => {
     folder.on = b.dataset.save === 'on';
     saveFolderPref();
     if (folder.on && !dirName()) await pickDir(); // straight away, while the click still counts
     renderExport();
   }));
-  row.querySelector('#ex-pick-dir')?.addEventListener('click', () => void pickDir());
+  body.querySelector('#ex-pick-dir')?.addEventListener('click', () => void pickDir());
 }
 
 function folderHint(msg?: string) {
   if (msg) return msg;
   if (!folder.dir) return local?.canPick ? 'Choose the folder the files should go to, for example your world\'s datapacks folder.' : 'Paste the full path of the folder the files should go to.';
-  return 'Every file goes straight into this folder. A file with the same name is replaced, so after exporting again a /reload is enough.';
+  return 'Files go straight into this folder. One with the same name is replaced, so after exporting again a /reload is enough.';
 }
 function wireSaveRow(body: HTMLElement) {
-  const row = body.querySelector<HTMLElement>('.ex-save');
-  if (!row) return;
-  const inp = row.querySelector<HTMLInputElement>('#ex-dir')!;
-  const hint = row.querySelector<HTMLElement>('#ex-dir-hint')!;
+  const inp = body.querySelector<HTMLInputElement>('#ex-dir');
+  const hint = body.querySelector<HTMLElement>('#ex-dir-hint');
+  if (!inp || !hint) return;
   const showEnd = () => { inp.scrollLeft = inp.scrollWidth; };
   showEnd();
   const pick = async () => {
-    const btn = row.querySelector<HTMLButtonElement>('#ex-pick');
+    const btn = body.querySelector<HTMLButtonElement>('#ex-pick');
     if (btn) { btn.disabled = true; btn.textContent = 'Choosing…'; }
     hint.textContent = 'The folder window is open. It may be behind the browser.';
     const r = await pickFolder(folder.dir || local?.minecraft || '');
@@ -1103,13 +1426,13 @@ function wireSaveRow(body: HTMLElement) {
     if (r.path) { folder.dir = r.path; saveFolderPref(); inp.value = r.path; showEnd(); }
     hint.textContent = folderHint(r.error);
   };
-  row.querySelectorAll<HTMLButtonElement>('[data-save]').forEach(b => b.addEventListener('click', () => {
+  body.querySelectorAll<HTMLButtonElement>('[data-save]').forEach(b => b.addEventListener('click', () => {
     folder.on = b.dataset.save === 'on';
     saveFolderPref();
     renderExport();
     if (folder.on && !folder.dir && local?.canPick) void pick();
   }));
-  row.querySelector('#ex-pick')?.addEventListener('click', () => void pick());
+  body.querySelector('#ex-pick')?.addEventListener('click', () => void pick());
   let t = 0;
   inp.addEventListener('input', () => {
     clearTimeout(t);
@@ -1130,12 +1453,11 @@ function wireSaveRow(body: HTMLElement) {
 // ---------- export: animation ----------
 function renderAnimPanel(box: HTMLElement, v: ReturnType<typeof versionById>) {
   if (!animSupported(v)) {
-    box.innerHTML = `<h3>Animate the build</h3><p class="hint">Needs Minecraft 1.20.2 or newer (block display entities). Pick a newer version above.</p>`;
+    box.innerHTML = '<p class="note">Animating the blocks into place needs Minecraft 1.20.2 or newer.</p>';
     return;
   }
-  box.innerHTML = `<div class="ex-anim-head"><h3>Animate the build <small>datapack</small></h3></div>
-    <div class="ex-anim-body"></div>
-    <div class="ex-anim-foot"${anim.on ? '' : ' hidden'}><button type="button" class="ghost-btn" id="anim-preview">Preview here</button><span class="hint" id="anim-info"></span></div>`;
+  box.innerHTML = `<div class="ex-anim-head"></div><div class="ex-anim-body"></div>
+    <div class="ex-anim-foot"${anim.on ? '' : ' hidden'}><button type="button" class="ghost-btn" id="anim-preview">${ICONS.play}Preview it here</button><span class="note" id="anim-info"></span></div>`;
   const head = box.querySelector<HTMLElement>('.ex-anim-head')!;
   const body = box.querySelector<HTMLElement>('.ex-anim-body')!;
   const getA = (p: string): unknown => p.split('.').reduce<unknown>((o, k) => (o as Record<string, unknown>)?.[k], anim);
@@ -1154,11 +1476,11 @@ function renderAnimPanel(box: HTMLElement, v: ReturnType<typeof versionById>) {
       if (final) info();
     },
   };
-  const on = renderControl({ k: 'toggle', path: 'on', label: 'Blocks glide into place, then turn into real blocks', hint: anim.on ? undefined : `Each block arrives as a block display (1.20.2+), moved by interpolation. Only the datapack is animated.` }, binder);
+  const on = renderControl({ k: 'toggle', path: 'on', label: 'Animate: blocks glide into place', help: 'Each block arrives as a block display (Minecraft 1.20.2 and newer) and turns into a real block when it lands. Only the datapack is animated.' }, binder);
   head.appendChild(on.el);
   if (!anim.on) return;
   const list: Ctl[] = [
-    { k: 'seg', path: 'style', label: 'Style', options: ANIM_STYLES.map(([k, l]) => [k, l] as [string, string]) },
+    { k: 'seg', path: 'style', label: 'Style', options: ANIM_STYLES.map(([k, l]) => [k, l] as [string, string]), note: () => ANIM_STYLES.find(x => x[0] === anim.style)?.[2] ?? '' },
     { k: 'range', path: 'duration', label: 'Each block takes', min: 0.5, max: 8, step: 0.25, lo: 0.05, hi: 3000, fmt: x => `${x} s` },
     { k: 'range', path: 'spread', label: 'Spread the starts over', min: 0, max: 10, step: 0.25, lo: 0, hi: 3000, fmt: x => (x ? `${x} s` : 'all at once') },
     { k: 'select', path: 'order', label: 'Which blocks go first', options: ANIM_ORDERS.map(([k, l]) => [k, l] as [string, string]), show: () => anim.spread > 0 },
@@ -1169,16 +1491,10 @@ function renderAnimPanel(box: HTMLElement, v: ReturnType<typeof versionById>) {
   }
   list.push({ k: 'toggle', path: 'spin', label: 'Blocks spin on the way', show: () => anim.style !== 'unfold' });
   for (const c of list) { const r = renderControl(c, binder); ctls.push(r); body.appendChild(r.el); }
-  const styleHint = document.createElement('p');
-  styleHint.className = 'hint';
-  styleHint.style.margin = '0';
-  body.insertBefore(styleHint, body.children[1]);
   const info = () => {
-    const st = ANIM_STYLES.find(x => x[0] === anim.style)!;
-    styleHint.textContent = st[2];
     const plan = planAnimation(result!.pos, result!.count, s.view, anim);
     const el = box.querySelector('#anim-info');
-    if (el) el.textContent = `${result!.count.toLocaleString()} block displays, ${(plan.total / 20).toFixed(1)} s in all.${result!.count > 6000 ? ' That many displays can slow the game down.' : ''}`;
+    if (el) el.textContent = `${result!.count.toLocaleString()} block displays, ${(plan.total / 20).toFixed(1)} s in all.${result!.count > 6000 ? ' That many can slow the game down.' : ''}`;
   };
   info();
   box.querySelector('#anim-preview')!.addEventListener('click', () => previewAnimation());
@@ -1235,17 +1551,7 @@ async function exportFile(x: string): Promise<boolean> {
     return false;
   }
   if (x === 'png') {
-    const c = document.createElement('canvas');
-    c.width = result.rw; c.height = result.rh;
-    const g = c.getContext('2d')!;
-    const gr = g.createLinearGradient(0, 0, 0, c.height);
-    gr.addColorStop(0, cssColor('--sky-top')); gr.addColorStop(1, cssColor('--sky-bot'));
-    g.fillStyle = gr; g.fillRect(0, 0, c.width, c.height);
-    const tmp = document.createElement('canvas');
-    tmp.width = c.width; tmp.height = c.height;
-    tmp.getContext('2d')!.putImageData(new ImageData(new Uint8ClampedArray(result.render), result.rw, result.rh), 0, 0);
-    g.drawImage(tmp, 0, 0);
-    const blob = await new Promise<Blob | null>(res => c.toBlob(res, 'image/png'));
+    const blob = await new Promise<Blob | null>(res => viewCanvas().toBlob(res, 'image/png'));
     if (blob) file = { filename: `${o.name}-view.png`, data: new Uint8Array(await blob.arrayBuffer()), mime: 'image/png' };
   }
   if (!file) return false;
@@ -1274,10 +1580,12 @@ async function exportFile(x: string): Promise<boolean> {
   return out.ok;
 }
 
-$('export-open').addEventListener('click', () => {
+function openExport() {
   renderExport();
   exportDlg.showModal();
-});
+  $('export-body').scrollTop = 0;
+}
+$('export-open').addEventListener('click', openExport);
 exportDlg.addEventListener('click', e => { if (e.target === exportDlg) exportDlg.close(); });
 
 // ---------- global events ----------
@@ -1306,10 +1614,9 @@ window.addEventListener('paste', e => {
   const pasted = parseFacing(text, true);
   if (pasted) {
     e.preventDefault();
-    const inp = document.getElementById('f3c') as HTMLInputElement | null;
-    if (inp) inp.value = text.trim();
-    applyFacing(text, true);
-    toast(`${document.getElementById('f3c-hint')?.textContent || 'Direction set from Minecraft.'}${pasted.pos ? ' ' + spotText() : ''}`, 5200);
+    document.querySelectorAll<HTMLInputElement>('.f3c-in').forEach(i => { i.value = text.trim(); });
+    const msg = applyFacing(text, true);
+    toast(`${msg || 'Direction set from Minecraft.'}${pasted.pos ? ' ' + spotText() : ''}`, 5200);
   }
 });
 function isPicture(f: File) { return f.type.startsWith('image/') || /\.(hdr|pic|rgbe)$/i.test(f.name); }
@@ -1335,15 +1642,6 @@ window.addEventListener('keydown', e => {
   else if (e.key === 'r' || e.key === 'R') viewer.reveal();
 });
 
-function addFooter() {
-  const side = $('side');
-  const f = document.createElement('footer');
-  f.className = 'side-foot';
-  f.innerHTML = `<p>Made by <a href="${SITE.authorUrl}" target="_blank" rel="noopener">${SITE.author}</a></p>
-    <p class="disclaimer">NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT.</p>`;
-  side.appendChild(f);
-}
-
 // phones: the comparison card goes below the stage
 const narrow = matchMedia('(max-width: 820px)');
 function placeCompare() {
@@ -1357,9 +1655,10 @@ narrow.addEventListener('change', placeCompare);
 async function start() {
   void localInfo().then(i => { local = i; if (exportDlg.open) renderExport(); });
   void loadDir().then(() => { if (exportDlg.open) renderExport(); });
-  buildSide();
-  addFooter();
+  makeSampleThumbs();
+  buildEditor($('editor'));
   placeCompare();
+  if (uiPref.guide === 'done') showEditor(); else showGuide(uiPref.guide);
   refreshAll();
   refreshViewbar();
   applyTheme();

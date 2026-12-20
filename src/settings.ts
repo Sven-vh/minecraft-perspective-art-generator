@@ -102,15 +102,15 @@ const sky = (v: Settings['view']) => { if (v.pitch > -8) { v.pitch = -25; v.size
 
 export const PRESETS: Preset[] = [
   {
-    key: 'shards', label: 'Shattered', hint: 'Pieces of the picture float at random depths, like the video',
+    key: 'shards', label: 'Shattered', hint: 'Pieces of the picture float at different depths',
     apply: (l, v) => { Object.assign(l, { mode: 'shards', near: 14, far: 96, pieces: 26, shape: 'voronoi', tilt: 0.35, bias: 0.15 }); sky(v); },
   },
   {
-    key: 'dust', label: 'Dust cloud', hint: 'Every block at its own random depth: a loose cloud from the side',
+    key: 'dust', label: 'Dust cloud', hint: 'Every block at its own depth: a loose cloud',
     apply: (l, v) => { Object.assign(l, { mode: 'dust', near: 10, far: 60, bias: 0.3 }); sky(v); },
   },
   {
-    key: 'layers', label: 'Layers', hint: 'Pieces snap to a few flat depth planes',
+    key: 'layers', label: 'Layers', hint: 'Pieces sit on a few flat layers',
     apply: (l, v) => { Object.assign(l, { mode: 'layers', near: 14, far: 64, pieces: 18, shape: 'color', levels: 4, tilt: 0 }); sky(v); },
   },
   {
@@ -118,19 +118,19 @@ export const PRESETS: Preset[] = [
     apply: (l, v) => { Object.assign(l, { mode: 'wave', near: 16, far: 60, noiseScale: 2.5 }); sky(v); },
   },
   {
-    key: 'relief', label: 'Relief', hint: 'Brightness sets the depth: bright parts come closer',
+    key: 'relief', label: 'Relief', hint: 'Bright parts come closer, dark parts stay back',
     apply: (l, v) => { Object.assign(l, { mode: 'relief', near: 24, far: 56, invert: false }); sky(v); },
   },
   {
-    key: 'floor', label: 'Floor', hint: 'Painted flat on the ground far below, like 3D street art seen from a tower',
+    key: 'floor', label: 'Floor', hint: 'Painted on the ground, like 3D street art. You look down at it',
     apply: (l, v) => { Object.assign(l, { mode: 'floor', near: 4, far: 110, floorY: -12 }); v.pitch = 36; v.size = 0.72; v.offsetY = 0; },
   },
   {
-    key: 'room', label: 'Room corner', hint: 'Spread over a floor and walls, it only lines up from the doorway',
+    key: 'room', label: 'Room corner', hint: 'Spread over a floor and two walls, seen from the doorway',
     apply: (l, v) => { Object.assign(l, { mode: 'room', near: 2.5, far: 120, floorY: -3, roomWidth: 26, roomDepth: 30, alignWalls: true }); v.pitch = 12; v.size = 0.85; v.offsetY = 0; },
   },
   {
-    key: 'flat', label: 'Billboard', hint: 'A flat picture at one distance: the plain version, for comparison',
+    key: 'flat', label: 'Billboard', hint: 'A flat picture at one distance, for comparison',
     apply: (l, v) => { Object.assign(l, { mode: 'flat', far: 50 }); sky(v); },
   },
 ];
