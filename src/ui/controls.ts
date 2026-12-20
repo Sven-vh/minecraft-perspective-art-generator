@@ -5,7 +5,8 @@ export type Getter = () => unknown;
 export interface Base {
   path: string;
   label: string;
-  hint?: string;
+  help?: string; // explanation behind a round ? button
+  note?: () => string; // a short line that stays visible, read again on every refresh
   show?: () => boolean;
 }
 export interface RangeCtl extends Base {
@@ -36,6 +37,30 @@ export interface Binder {
 let uid = 0;
 const esc = (s: string) => s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 
+/** A round ? button that opens the explanation with id `helpId` (see helpText). */
+export function helpButton(helpId: string, about: string) {
+  return `<button type="button" class="help-btn" aria-expanded="false" aria-controls="${helpId}" aria-label="What is ${esc(about)}?" title="What is this?">?</button>`;
+}
+export function helpText(helpId: string, text: string) {
+  return `<p class="help" id="${helpId}" hidden>${esc(text)}</p>`;
+}
+/** A ? button with its explanation, for code that builds its own markup. */
+export function helpPair(text: string, about: string) {
+  const id = 'h' + ++uid;
+  return { button: helpButton(id, about), text: helpText(id, text) };
+}
+// one listener for every ? button on the page, also ones added later
+document.addEventListener('click', e => {
+  const b = (e.target as HTMLElement).closest?.<HTMLButtonElement>('.help-btn');
+  if (!b) return;
+  e.preventDefault();
+  const box = document.getElementById(b.getAttribute('aria-controls') || '');
+  if (!box) return;
+  const open = b.getAttribute('aria-expanded') !== 'true';
+  b.setAttribute('aria-expanded', String(open));
+  box.hidden = !open;
+});
+
 export interface Rendered {
   el: HTMLElement;
   refresh(): void; // re-read value and visibility
@@ -45,11 +70,13 @@ export function renderControl(c: Ctl, b: Binder): Rendered {
   const id = 'c' + ++uid + '-' + c.path.replace(/\W/g, '-');
   const row = document.createElement('div');
   row.className = 'ctl ctl-' + c.k;
-  const hint = c.hint ? `<p class="hint">${esc(c.hint)}</p>` : '';
+  const hid = id + '-help';
+  const q = c.help ? helpButton(hid, c.label) : '';
+  const hint = (c.help ? helpText(hid, c.help) : '') + (c.note ? '<p class="note"></p>' : '');
   let refreshValue = () => {};
   if (c.k === 'range') {
     // the value is a text field that looks like plain text: click it to type any number, also past the slider's ends
-    row.innerHTML = `<div class="ctl-head"><label for="${id}">${esc(c.label)}</label><input type="text" class="ctl-num" id="${id}-n" inputmode="decimal" spellcheck="false" autocomplete="off" aria-label="${esc(c.label)}, type a value" title="Click to type a value"></div>
+    row.innerHTML = `<div class="ctl-head"><span class="ctl-lbl"><label for="${id}">${esc(c.label)}</label>${q}</span><input type="text" class="ctl-num" id="${id}-n" inputmode="decimal" spellcheck="false" autocomplete="off" aria-label="${esc(c.label)}, type a value" title="Click to type a value"></div>
       <input type="range" id="${id}" min="${c.min}" max="${c.max}" step="${c.step}">${hint}`;
     const inp = row.querySelector<HTMLInputElement>('input[type=range]')!;
     const num = row.querySelector<HTMLInputElement>('.ctl-num')!;
@@ -101,56 +128,82 @@ export function renderControl(c: Ctl, b: Binder): Rendered {
       row.classList.toggle('past', v > c.max || v < c.min);
     };
   } else if (c.k === 'select') {
-    row.innerHTML = `<label for="${id}">${esc(c.label)}</label><select id="${id}">${c.options.map(([v, l]) => `<option value="${esc(v)}">${esc(l)}</option>`).join('')}</select>${hint}`;
+    row.innerHTML = `<div class="ctl-head"><span class="ctl-lbl"><label for="${id}">${esc(c.label)}</label>${q}</span></div><select id="${id}">${c.options.map(([v, l]) => `<option value="${esc(v)}">${esc(l)}</option>`).join('')}</select>${hint}`;
     const sel = row.querySelector('select')!;
     sel.addEventListener('change', () => b.set(c.path, sel.value, true));
     refreshValue = () => { sel.value = String(b.get(c.path)); };
   } else if (c.k === 'seg') {
-    row.innerHTML = `<span class="lbl" id="${id}">${esc(c.label)}</span><div class="seg" role="radiogroup" aria-labelledby="${id}">${c.options
+    row.innerHTML = `<div class="ctl-head"><span class="ctl-lbl"><span class="lbl" id="${id}">${esc(c.label)}</span>${q}</span></div><div class="seg" role="radiogroup" aria-labelledby="${id}">${c.options
       .map(([v, l]) => `<button type="button" role="radio" data-v="${esc(v)}">${esc(l)}</button>`).join('')}</div>${hint}`;
     const btns = [...row.querySelectorAll<HTMLButtonElement>('button')];
     btns.forEach(btn => btn.addEventListener('click', () => { b.set(c.path, btn.dataset.v, true); refreshValue(); }));
     refreshValue = () => { const v = String(b.get(c.path)); btns.forEach(x => x.setAttribute('aria-checked', String(x.dataset.v === v))); };
   } else if (c.k === 'toggle') {
-    row.innerHTML = `<label class="switch" for="${id}"><input type="checkbox" role="switch" id="${id}"><span class="track"></span><span>${esc(c.label)}</span></label>${hint}`;
+    row.innerHTML = `<div class="ctl-head"><span class="ctl-lbl"><label class="switch" for="${id}"><input type="checkbox" role="switch" id="${id}"><span class="track"></span><span>${esc(c.label)}</span></label>${q}</span></div>${hint}`;
     const inp = row.querySelector('input')!;
     inp.addEventListener('change', () => b.set(c.path, inp.checked, true));
     refreshValue = () => { inp.checked = !!b.get(c.path); };
   } else if (c.k === 'color') {
-    row.innerHTML = `<label for="${id}">${esc(c.label)}</label><input type="color" id="${id}">${hint}`;
+    row.innerHTML = `<div class="ctl-head"><span class="ctl-lbl"><label for="${id}">${esc(c.label)}</label>${q}</span></div><input type="color" id="${id}">${hint}`;
     const inp = row.querySelector('input')!;
     inp.addEventListener('input', () => b.set(c.path, inp.value, false));
     inp.addEventListener('change', () => b.set(c.path, inp.value, true));
     refreshValue = () => { inp.value = String(b.get(c.path)); };
   } else {
-    row.innerHTML = `<label for="${id}">${esc(c.label)}</label><input type="text" id="${id}" placeholder="${esc(c.placeholder || '')}" maxlength="40">${hint}`;
+    row.innerHTML = `<div class="ctl-head"><span class="ctl-lbl"><label for="${id}">${esc(c.label)}</label>${q}</span></div><input type="text" id="${id}" placeholder="${esc(c.placeholder || '')}" maxlength="40">${hint}`;
     const inp = row.querySelector('input')!;
     let t = 0;
     inp.addEventListener('input', () => { clearTimeout(t); t = window.setTimeout(() => b.set(c.path, inp.value, true), 350); });
     refreshValue = () => { if (document.activeElement !== inp) inp.value = String(b.get(c.path)); };
   }
+  const noteEl = row.querySelector<HTMLElement>(':scope > .note');
   const refresh = () => {
     row.hidden = c.show ? !c.show() : false;
     refreshValue();
+    if (noteEl && c.note) { const n = c.note(); noteEl.textContent = n; noteEl.hidden = !n; }
   };
   refresh();
   return { el: row, refresh };
 }
 
-export function section(title: string, open = true): { el: HTMLElement; body: HTMLElement } {
+export function section(title: string, open = true, help = ''): { el: HTMLElement; body: HTMLElement } {
   const el = document.createElement('section');
   el.className = 'panel';
   const id = 's' + ++uid;
-  el.innerHTML = `<h2><button type="button" aria-expanded="${open}" aria-controls="${id}">${esc(title)}<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6l4 4 4-4"/></svg></button></h2><div class="panel-body" id="${id}"></div>`;
-  const btn = el.querySelector('button')!;
+  const q = help ? helpButton(id + '-help', title) : '';
+  // the title and the chevron both open and close it; the ? sits right after the title
+  el.innerHTML = `<h2 class="panel-head"><button type="button" class="panel-toggle" aria-expanded="${open}" aria-controls="${id}">${esc(title)}</button>${q}<button type="button" class="panel-chev" tabindex="-1" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M4 6l4 4 4-4"/></svg></button></h2>
+    <div class="panel-body" id="${id}">${help ? helpText(id + '-help', help) : ''}</div>`;
+  const btn = el.querySelector<HTMLButtonElement>('.panel-toggle')!;
   const body = el.querySelector<HTMLElement>('.panel-body')!;
-  body.hidden = !open;
+  const set = (o: boolean) => {
+    btn.setAttribute('aria-expanded', String(o));
+    el.classList.toggle('closed', !o);
+    body.hidden = !o;
+  };
+  set(open);
+  btn.addEventListener('click', () => set(btn.getAttribute('aria-expanded') !== 'true'));
+  el.querySelector('.panel-chev')!.addEventListener('click', () => set(btn.getAttribute('aria-expanded') !== 'true'));
+  // the ? of a closed section opens it, so its explanation can be seen
+  el.querySelector('.panel-head .help-btn')?.addEventListener('click', () => { if (btn.getAttribute('aria-expanded') !== 'true') set(true); });
+  return { el, body };
+}
+
+/** A fold for the less used settings of a section: "More settings". */
+export function more(parent: HTMLElement, label = 'More settings'): HTMLElement {
+  const id = 'm' + ++uid;
+  const wrap = document.createElement('div');
+  wrap.className = 'more';
+  wrap.innerHTML = `<button type="button" class="more-btn" aria-expanded="false" aria-controls="${id}"><span>${esc(label)}</span><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6l4 4 4-4"/></svg></button><div class="more-body" id="${id}" hidden></div>`;
+  const btn = wrap.querySelector<HTMLButtonElement>('.more-btn')!;
+  const body = wrap.querySelector<HTMLElement>('.more-body')!;
   btn.addEventListener('click', () => {
     const o = btn.getAttribute('aria-expanded') !== 'true';
     btn.setAttribute('aria-expanded', String(o));
     body.hidden = !o;
   });
-  return { el, body };
+  parent.appendChild(wrap);
+  return body;
 }
 
 export { esc };

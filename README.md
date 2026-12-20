@@ -23,9 +23,10 @@ Pick a picture, choose where you'll stand and where you'll look, and the generat
 
 ## Features
 
+- **Step by step**: first-timers get a short guided setup (picture, spot, style, game). The editor has every setting, each with a **?** that explains it.
 - **Your own picture** (PNG with transparency works best), the samples, or text.
 - **360° panoramas**: an `.hdr` or a 2:1 picture wraps all the way around you.
-- **Layouts**: Dust cloud, Shattered, Layers, Wave, Relief, Floor (3D street art), Room corner and Billboard.
+- **Styles**: Dust cloud, Shattered, Layers, Wave, Relief, Floor (3D street art), Room corner and Billboard.
 - **Copy your spot from Minecraft**: press F3+C in game and paste it. It takes your direction and position. It can round to the nearest block or use exactly where you stood.
 - **3D preview**: orbit, look from the spot, fly around, and play the Reveal (or record it as a video).
 - **Real textures** in the preview if you load your Minecraft `.jar` or a resource pack. It stays on your computer.
@@ -37,8 +38,8 @@ Everything runs in your browser. Your pictures aren't uploaded anywhere.
 ## Quick start
 
 1. In Minecraft, stand where the viewer should stand, look at where the art should be, and press **F3+C**.
-2. Open the [generator](https://sven-vh.github.io/minecraft-perspective-art-generator/), paste it (Ctrl+V) and pick a picture.
-3. Click **Export to Minecraft**, download the datapack and put it in your world's `datapacks` folder.
+2. Open the [generator](https://sven-vh.github.io/minecraft-perspective-art-generator/) and follow the guided setup: pick a picture, paste your spot (Ctrl+V), choose a style.
+3. Click **Export to Minecraft**, pick **Datapack**, download it and put it in your world's `datapacks` folder.
 4. In game, run `/reload`, stand in that block and run `/function perspective:<name>`.
 5. Set the same FOV, FOV Effects to 0% and press F1. That's the trick.
 
