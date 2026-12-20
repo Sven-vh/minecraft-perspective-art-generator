@@ -100,14 +100,15 @@ export interface Preset {
 /** Sky layouts float in front of the viewer: if the view points down at the ground, tip it up. */
 const sky = (v: Settings['view']) => { if (v.pitch > -8) { v.pitch = -25; v.size = 0.7; v.offsetY = 0; } };
 
+// Dust cloud first: it is the default style (DEFAULTS.layout), so the first one is the one selected
 export const PRESETS: Preset[] = [
-  {
-    key: 'shards', label: 'Shattered', hint: 'Pieces of the picture float at different depths',
-    apply: (l, v) => { Object.assign(l, { mode: 'shards', near: 14, far: 96, pieces: 26, shape: 'voronoi', tilt: 0.35, bias: 0.15 }); sky(v); },
-  },
   {
     key: 'dust', label: 'Dust cloud', hint: 'Every block at its own depth: a loose cloud',
     apply: (l, v) => { Object.assign(l, { mode: 'dust', near: 10, far: 60, bias: 0.3 }); sky(v); },
+  },
+  {
+    key: 'shards', label: 'Shattered', hint: 'Pieces of the picture float at different depths',
+    apply: (l, v) => { Object.assign(l, { mode: 'shards', near: 14, far: 96, pieces: 26, shape: 'voronoi', tilt: 0.35, bias: 0.15 }); sky(v); },
   },
   {
     key: 'layers', label: 'Layers', hint: 'Pieces sit on a few flat layers',
