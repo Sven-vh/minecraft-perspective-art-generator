@@ -19,6 +19,7 @@ import { DENSE_LIMIT, afterBuild, boxSize, exportDatapack, exportLitematic, expo
 import { ANIM_DEFAULTS, ANIM_ORDERS, ANIM_STYLES, animSupported, distanceLabel, planAnimation, type AnimSettings } from './export/animate.ts';
 import { copyText, saveFile } from './download.ts';
 import { checkFolder, localInfo, pickFolder, saveToFolder, shortPath, type LocalInfo } from './folder.ts';
+import { canPickDir, chooseDir, dirName, dirReady, loadDir, writeToDir } from './dirsave.ts';
 import { parseFacing } from './facing.ts';
 import { pastedBlock, pastedFeet } from './core/camera.ts';
 import { loadTextures, type TexturePack } from './textures.ts';
@@ -848,6 +849,8 @@ const folder = { on: false, dir: '' };
   if (f && typeof f.dir === 'string') folder.dir = f.dir;
 }
 const saveFolderPref = () => store.set(FOLDER_STORE, JSON.stringify(folder));
+/** Saving into a folder through the browser (the public site): run.bat's local server is not there. */
+const browserFolder = () => !local && folder.on && canPickDir();
 const anim: AnimSettings = structuredClone(ANIM_DEFAULTS);
 {
   const a = parseStored(store.get(ANIM_STORE)) as Partial<AnimSettings> | null;
@@ -881,7 +884,7 @@ function renderExport() {
   const tp = '/' + tpLine(o)!;
   const size = result.max.map((x, i) => x - result!.min[i] + 1).join(' × ');
   const stDir = singularFolders(v) ? 'structure' : 'structures';
-  const toFolder = !!local && folder.on;
+  const toFolder = (!!local || canPickDir()) && folder.on;
   const verb = toFolder ? 'Save' : 'Download';
   const animated = anim.on && animSupported(v) && hasPlaceTemplate(v);
   const then = afterBuild(tpOpts);
@@ -908,7 +911,20 @@ function renderExport() {
         ${local.canPick ? '<button type="button" class="ghost-btn" id="ex-pick">Choose…</button>' : ''}
       </div>
       <p class="hint" id="ex-dir-hint"${folder.on ? '' : ' hidden'}>${esc(folderHint())}</p>
-    </div>` : '';
+    </div>` : canPickDir() ? `
+    <div class="ex-save">
+      <div class="ex-save-head"><span class="lbl">Save files to</span>
+        <div class="seg" role="radiogroup" aria-label="Save files to">
+          <button type="button" role="radio" data-save="off" aria-checked="${!folder.on}">Downloads</button>
+          <button type="button" role="radio" data-save="on" aria-checked="${folder.on}">A folder</button>
+        </div></div>
+      <div class="ex-folder"${folder.on ? '' : ' hidden'}>
+        <input type="text" id="ex-dir-name" value="${esc(dirName())}" placeholder="No folder chosen yet" readonly aria-label="Folder">
+        <button type="button" class="ghost-btn" id="ex-pick-dir">${dirName() ? 'Change…' : 'Choose folder…'}</button>
+      </div>
+      <p class="hint" id="ex-dir-hint"${folder.on ? '' : ' hidden'}>${esc(dirHint())}</p>
+      <p class="hint"${folder.on ? '' : ' hidden'}>Chrome and Edge can't open folders inside AppData, where Minecraft keeps .minecraft by default. For a world there, use Downloads, or run the app on your computer with run.bat, which can save anywhere.</p>
+    </div>` : '<p class="hint" style="margin:0">Saving straight into a folder works in Chrome and Edge on a computer. Here the files go to your downloads.</p>';
   body.innerHTML = `
     <div class="ex-top">
       <label>Name<input type="text" id="ex-name" value="${esc(o.name)}" maxlength="40" spellcheck="false"></label>
@@ -997,7 +1013,7 @@ function renderExport() {
   nameInp.addEventListener('change', () => { exportNameValue = nameInp.value; renderExport(); });
   body.querySelector<HTMLSelectElement>('#ex-ver')!.addEventListener('change', e => change(() => { s.blocks.version = (e.target as HTMLSelectElement).value; }));
   body.querySelector<HTMLSelectElement>('#ex-plat')!.addEventListener('change', e => change(() => { s.cleanup.platform = (e.target as HTMLSelectElement).value; }));
-  wireSaveRow(body);
+  if (local) wireSaveRow(body); else wireDirRow(body);
   renderTpPanel(body.querySelector<HTMLElement>('#ex-tp')!, o);
   renderAnimPanel(body.querySelector<HTMLElement>('#ex-anim')!, v);
 }
@@ -1021,6 +1037,51 @@ function renderTpPanel(box: HTMLElement, o: ExportOptions) {
 }
 
 // ---------- export: save to a folder ----------
+// The browser's folder (public site, Chrome/Edge): picked once, remembered, written with permission.
+function dirHint() {
+  return dirName()
+    ? 'Every file goes straight into this folder. A file with the same name is replaced, so after exporting again a /reload is enough.'
+    : 'Choose the folder once, for example a world\'s datapacks folder. The browser remembers it and asks before it saves there.';
+}
+function refreshDirRow() {
+  const inp = document.getElementById('ex-dir-name') as HTMLInputElement | null;
+  if (inp) inp.value = dirName();
+  const btn = document.getElementById('ex-pick-dir');
+  if (btn) btn.textContent = dirName() ? 'Change…' : 'Choose folder…';
+  const hint = document.getElementById('ex-dir-hint');
+  if (hint && !local) hint.textContent = dirHint();
+}
+/** Opens the folder window (from a click). False when cancelled or refused. */
+async function pickDir(): Promise<boolean> {
+  try {
+    const ok = await chooseDir();
+    refreshDirRow();
+    return ok;
+  } catch (err) {
+    toast(`Could not use that folder: ${(err as Error).message}`, 5200);
+    return false;
+  }
+}
+/** Before saving into the browser's folder (from the click): a folder is picked and may be written. */
+async function prepareDir(): Promise<boolean> {
+  if (!dirName() && !(await pickDir())) { toast('No folder chosen. Choose one, or switch to Downloads.', 4200); return false; }
+  const st = await dirReady().catch(() => 'denied' as const);
+  if (st === 'ok') return true;
+  toast(`The browser did not allow saving in ${dirName()}. Choose the folder again, or switch to Downloads.`, 5200);
+  return false;
+}
+function wireDirRow(body: HTMLElement) {
+  const row = body.querySelector<HTMLElement>('.ex-save');
+  if (!row) return;
+  row.querySelectorAll<HTMLButtonElement>('[data-save]').forEach(b => b.addEventListener('click', async () => {
+    folder.on = b.dataset.save === 'on';
+    saveFolderPref();
+    if (folder.on && !dirName()) await pickDir(); // straight away, while the click still counts
+    renderExport();
+  }));
+  row.querySelector('#ex-pick-dir')?.addEventListener('click', () => void pickDir());
+}
+
 function folderHint(msg?: string) {
   if (msg) return msg;
   if (!folder.dir) return local?.canPick ? 'Choose the folder the files should go to, for example your world\'s datapacks folder.' : 'Paste the full path of the folder the files should go to.';
@@ -1148,6 +1209,7 @@ $('export-body').addEventListener('click', async e => {
   const label = btn.innerHTML;
   btn.dataset.busy = '1'; // not disabled: that would fade the button
   btn.textContent = 'Saving…';
+  if (browserFolder() && !(await prepareDir())) { btn.innerHTML = label; delete btn.dataset.busy; return; }
   await new Promise(r => requestAnimationFrame(() => setTimeout(r))); // let "Saving…" show before the work
   let ok = false;
   try { ok = await exportFile(x); } catch (err) { toast(`Could not export: ${(err as Error).message}`, 6000); }
@@ -1187,6 +1249,17 @@ async function exportFile(x: string): Promise<boolean> {
     if (blob) file = { filename: `${o.name}-view.png`, data: new Uint8Array(await blob.arrayBuffer()), mime: 'image/png' };
   }
   if (!file) return false;
+  if (browserFolder()) {
+    try {
+      const r = await writeToDir(file.filename, file.data);
+      const reload = x === 'datapack' && /^datapacks$/i.test(dirName()) ? ' Run /reload in Minecraft.' : '';
+      toast(`Saved ${file.filename} in ${dirName()}${r.replaced ? ', replacing the old one' : ''}.${reload}`, 6000);
+      return true;
+    } catch (err) {
+      toast(`Could not save in ${dirName()}: ${(err as Error).message}`, 6000);
+      return false;
+    }
+  }
   if (local && folder.on) {
     if (!folder.dir) { toast('Choose a folder first, or switch to Downloads.', 3600); return false; }
     const r = await saveToFolder(folder.dir, file.filename, file.data);
@@ -1283,6 +1356,7 @@ narrow.addEventListener('change', placeCompare);
 // ---------- start ----------
 async function start() {
   void localInfo().then(i => { local = i; if (exportDlg.open) renderExport(); });
+  void loadDir().then(() => { if (exportDlg.open) renderExport(); });
   buildSide();
   addFooter();
   placeCompare();
