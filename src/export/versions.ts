@@ -1,5 +1,6 @@
-// Minecraft Java versions the exports can target.
-// DataVersion and data pack format come from each release's version.json.
+// Minecraft Java versions the exports can target, newest first.
+// DataVersion and data pack format come from each release's version.json. When a new release comes out, add it at
+// the top: the default, LATEST, always means the first one here.
 
 export interface McVersion {
   id: string; // compared against a block's "since"
@@ -9,6 +10,7 @@ export interface McVersion {
 }
 
 export const VERSIONS: McVersion[] = [
+  { id: '26.4', label: '26.4 – 26.4.1', dataVersion: 5136, pack: [129, 0] },
   { id: '26.3', label: '26.3', dataVersion: 5023, pack: [121, 0] },
   { id: '26.2', label: '26.2', dataVersion: 4903, pack: [107, 1] },
   { id: '26.1', label: '26.1 – 26.1.2', dataVersion: 4786, pack: [101, 1] },
@@ -25,7 +27,11 @@ export const VERSIONS: McVersion[] = [
   { id: '1.16.5', label: '1.16.5', dataVersion: 2586, pack: 6 },
 ];
 
-export const versionById = (id: string) => VERSIONS.find(v => v.id === id) ?? VERSIONS[3];
+/** The setting that follows the newest release in VERSIONS (the default). */
+export const LATEST = 'latest';
+export const versionById = (id: string) => (id === LATEST ? VERSIONS[0] : VERSIONS.find(v => v.id === id) ?? VERSIONS[0]);
+/** The choices for a version picker: "Latest" first, then every version. */
+export const versionOptions = (): [string, string][] => [[LATEST, `Latest (${VERSIONS[0].label})`], ...VERSIONS.map(v => [v.id, v.label] as [string, string])];
 
 /** Compare dotted versions: -1, 0, 1. '26.1' > '1.21.11'. */
 export function cmpVersion(a: string, b: string) {

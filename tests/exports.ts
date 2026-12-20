@@ -1,8 +1,9 @@
 // Round-trip check of the Minecraft exports: decode each file and compare the blocks with the build.
 // Usage: node tests/exports.ts
 import { gunzipSync, unzipSync, strFromU8 } from 'fflate';
-import { chunkCount, forceTiles, exportDatapack, exportLitematic, exportSchem, exportStructure, exportMcfunction, type Build } from '../src/export/formats.ts';
-import { versionById } from '../src/export/versions.ts';
+import { PART_CELLS, chunkCount, densePlan, forceTiles, exportDatapack, exportLitematic, exportSchem, exportStructure, exportMcfunction, type Build } from '../src/export/formats.ts';
+import { LATEST, VERSIONS, cmpVersion, versionById, versionOptions } from '../src/export/versions.ts';
+import { DEFAULTS } from '../src/settings.ts';
 import { ANIM_DEFAULTS, planAnimation } from '../src/export/animate.ts';
 import { tpLine } from '../src/export/formats.ts';
 import { eyeOf, pastedBlock } from '../src/core/camera.ts';
@@ -67,8 +68,8 @@ const check = (label: string, got: Map<string, string>) => {
 const strip = (id: string) => id.replace('minecraft:', '');
 
 // Sponge v2: block (x,y,z) of the box lands at player + WEOffset + (x,y,z)
-{
-  const f = readNbt(gunzipSync(exportSchem(build, opts).data));
+function readSchem(file: Uint8Array) {
+  const f = readNbt(gunzipSync(file));
   const r = f.value;
   const m = r.Metadata as Record<string, number>;
   const W = r.Width as number, H = r.Height as number, L = r.Length as number;
@@ -79,37 +80,77 @@ const strip = (id: string) => id.replace('minecraft:', '');
   while (i < data.length) {
     let v = 0, sh = 0, b;
     do { b = data[i++]; v |= (b & 127) << sh; sh += 7; } while (b & 128);
-    const x = idx % W, z = Math.floor(idx / W) % L, y = Math.floor(idx / (W * L));
-    if (pal[v] !== 'air') got.set(`${x + m.WEOffsetX},${y + m.WEOffsetY},${z + m.WEOffsetZ}`, pal[v]);
+    if (pal[v] !== 'air') {
+      const x = idx % W, z = Math.floor(idx / W) % L, y = Math.floor(idx / (W * L));
+      got.set(`${x + m.WEOffsetX},${y + m.WEOffsetY},${z + m.WEOffsetZ}`, pal[v]);
+    }
     idx++;
   }
-  console.log(`     schem root "${f.name}", v${r.Version}, DataVersion ${r.DataVersion}, ${W}x${H}x${L}, cells ${idx} of ${W * H * L}`);
-  if (f.name !== 'Schematic' || idx !== W * H * L) failed++;
+  return { f, r, W, H, L, cells: idx, got, pal: Object.keys(pal).length };
+}
+{
+  const { f, r, W, H, L, cells, got } = readSchem((await exportSchem(build, opts)).data);
+  console.log(`     schem root "${f.name}", v${r.Version}, DataVersion ${r.DataVersion}, ${W}x${H}x${L}, cells ${cells} of ${W * H * L}`);
+  if (f.name !== 'Schematic' || cells !== W * H * L) failed++;
   check('WorldEdit .schem', got);
 }
 
 // Litematica: region min corner lands at player + Position
-{
-  const r = readNbt(gunzipSync(exportLitematic(build, opts).data)).value;
+function readLitematic(file: Uint8Array) {
+  const r = readNbt(gunzipSync(file)).value;
   const reg = Object.values(r.Regions as Record<string, Record<string, Val>>)[0];
   const P = reg.Position as Record<string, number>, S = reg.Size as Record<string, number>;
   const pal = (reg.BlockStatePalette as Record<string, string>[]).map(e => strip(e.Name));
   const longsArr = reg.BlockStates as BigInt64Array;
   const bits = Math.max(2, 32 - Math.clz32(pal.length - 1));
-  const mask = (1n << BigInt(bits)) - 1n;
+  const mask = (1 << bits) - 1;
+  // the long array as little-endian 32-bit words: the bit stream, low bits first
+  const words = new Uint32Array(longsArr.length * 2 + 1);
+  for (let k = 0; k < longsArr.length; k++) {
+    words[k * 2] = Number(BigInt.asUintN(32, longsArr[k]));
+    words[k * 2 + 1] = Number(BigInt.asUintN(32, longsArr[k] >> 32n));
+  }
   const got = new Map<string, string>();
   const vol = S.x * S.y * S.z;
   for (let i = 0; i < vol; i++) {
-    const start = i * bits, li = Math.floor(start / 64), off = start % 64;
-    let v = (BigInt.asUintN(64, longsArr[li]) >> BigInt(off)) & mask;
-    if (off + bits > 64) v |= (BigInt.asUintN(64, longsArr[li + 1]) << BigInt(64 - off)) & mask;
-    const id = pal[Number(v)];
-    const x = i % S.x, z = Math.floor(i / S.x) % S.z, y = Math.floor(i / (S.x * S.z));
-    if (id !== 'air') got.set(`${x + P.x},${y + P.y},${z + P.z}`, id);
+    const bit = i * bits, w = Math.floor(bit / 32), off = bit % 32;
+    let v = words[w] >>> off;
+    if (off + bits > 32) v |= words[w + 1] << (32 - off);
+    const id = pal[v & mask];
+    if (id !== 'air') {
+      const x = i % S.x, z = Math.floor(i / S.x) % S.z, y = Math.floor(i / (S.x * S.z));
+      got.set(`${x + P.x},${y + P.y},${z + P.z}`, id);
+    }
   }
-  console.log(`     litematic v${r.Version}.${r.SubVersion}, data ${r.MinecraftDataVersion}, palette ${pal.length} (${bits} bits), longs ${longsArr.length}`);
-  if (pal[0] !== 'air' || longsArr.length !== Math.ceil((vol * bits) / 64)) failed++;
+  return { r, pal, bits, longs: longsArr.length, vol, got };
+}
+{
+  const { r, pal, bits, longs, vol, got } = readLitematic((await exportLitematic(build, opts)).data);
+  console.log(`     litematic v${r.Version}.${r.SubVersion}, data ${r.MinecraftDataVersion}, palette ${pal.length} (${bits} bits), longs ${longs}`);
+  if (pal[0] !== 'air' || longs !== Math.ceil((vol * bits) / 64)) failed++;
   check('Litematica .litematic', got);
+}
+
+// Streamed a layer at a time: a box of 9 million cells in 3 pieces, 300 kinds of block (two-byte varints, 9 bits)
+{
+  const many = Array.from({ length: 300 }, (_, k) => `test_block_${k}`);
+  const exp = new Map<string, string>();
+  const p: number[] = [], bl: number[] = [];
+  for (const [x, y, z] of [[-866, 0, 0], [866, 2, 1730], [0, 1, 865]]) { exp.set(`${x},${y},${z}`, many[0]); p.push(x, y, z); bl.push(0); }
+  while (exp.size < 6000) {
+    const x = Math.floor(rnd() * 1733) - 866, y = Math.floor(rnd() * 3), z = Math.floor(rnd() * 1731), k = `${x},${y},${z}`;
+    if (exp.has(k)) continue;
+    const b = Math.floor(rnd() * many.length);
+    exp.set(k, many[b]); p.push(x, y, z); bl.push(b);
+  }
+  const wide: Build = { count: bl.length, pos: Int32Array.from(p), block: Uint16Array.from(bl), ids: many };
+  const o = { ...opts, platform: '' };
+  const same = (got: Map<string, string>) => got.size === exp.size && [...exp].every(([k, v]) => got.get(k) === v);
+  const sc = readSchem((await exportSchem(wide, o)).data);
+  const li = readLitematic((await exportLitematic(wide, o)).data);
+  const ok = same(sc.got) && same(li.got) && sc.cells === 1733 * 3 * 1731 && li.bits === 9;
+  if (!ok) failed++;
+  console.log(`${ok ? 'ok  ' : 'FAIL'} Streamed ${sc.W}x${sc.H}x${sc.L} box, ${sc.pal} kinds: .schem ${sc.got.size} blocks, .litematic ${li.got.size} blocks (${li.bits} bits), want ${exp.size}`);
 }
 
 // Structure + datapack: placed at ~min from the aligned feet block
@@ -212,21 +253,50 @@ const strip = (id: string) => id.replace('minecraft:', '');
   if (bad) failed++;
 }
 
-// A build far bigger than memory as a full box: the sparse formats still work, the dense ones refuse with a reason.
+// A build far bigger than one file's box: the sparse formats store it whole, .schem and .litematic go out as parts
+// with tight boxes around their own blocks, which line up from the same spot.
 {
-  const big: Build = { count: 3, pos: Int32Array.from([0, 0, 5, 2400, 300, -2600, -900, -60, 40]), block: Uint16Array.from([0, 1, 2]), ids };
+  const exp = new Map<string, string>([['0,-1,0', 'polished_andesite']]);
+  const p: number[] = [], bl: number[] = [];
+  for (const [cx, cy, cz] of [[0, 0, 5], [2400, 300, -2600], [-900, -60, 40], [1500, 100, 900]]) {
+    for (let n = 0; n < 150; n++) {
+      const x = cx + Math.floor(rnd() * 40), y = cy + Math.floor(rnd() * 20), z = cz + Math.floor(rnd() * 40), k = `${x},${y},${z}`;
+      if (exp.has(k)) continue;
+      const b = Math.floor(rnd() * ids.length);
+      exp.set(k, ids[b]); p.push(x, y, z); bl.push(b);
+    }
+  }
+  exp.set('-300,50,-1200', 'red_wool'); p.push(-300, 50, -1200); bl.push(1); // on its own, so it is a setblock
+  const big: Build = { count: bl.length, pos: Int32Array.from(p), block: Uint16Array.from(bl), ids };
+  const plan = densePlan(big, opts.platform);
   let bad = '';
   try {
     const zip = unzipSync(exportDatapack(big, opts).data);
     const st = readNbt(gunzipSync(zip['data/perspective/structure/test_art.nbt'])).value;
-    if ((st.blocks as unknown[]).length !== 4) bad += ' datapack blocks';
+    if ((st.blocks as unknown[]).length !== exp.size) bad += ' datapack blocks';
     const mcf = strFromU8(exportMcfunction(big, opts).data);
-    if (!mcf.includes('setblock ~2400 ~300 ~-2600 minecraft:red_wool')) bad += ' mcfunction';
+    if (!mcf.includes('setblock ~-300 ~50 ~-1200 minecraft:red_wool')) bad += ' mcfunction';
   } catch (e) { bad += ' sparse threw: ' + (e as Error).message; }
-  for (const f of [exportSchem, exportLitematic]) {
-    try { f(big, opts); bad += ` ${f.name} did not refuse`; } catch (e) { if (!/million/.test((e as Error).message)) bad += ` ${f.name}: ${(e as Error).message}`; }
+  for (const [ext, f, read] of [['schem', exportSchem, readSchem], ['litematic', exportLitematic, readLitematic]] as const) {
+    let ticks = 0;
+    const file = await f(big, opts, () => { ticks++; });
+    const zip = unzipSync(file.data);
+    const names = Object.keys(zip).filter(n => n.endsWith('.' + ext)).sort((a, b) => parseInt(a.slice(9)) - parseInt(b.slice(9)));
+    const got = new Map<string, string>();
+    let biggest = 0;
+    for (const n of names) {
+      const part = read(zip[n]);
+      for (const [k, v] of part.got) { if (got.has(k)) bad += ` ${ext} ${k} twice`; got.set(k, v); }
+      biggest = Math.max(biggest, 'cells' in part ? part.cells : part.vol);
+    }
+    const howto = strFromU8(zip['how-to-paste.txt'] || new Uint8Array());
+    if (file.filename !== `test_art-${ext}.zip` || file.parts?.length !== names.length || names.length !== plan.parts) bad += ` ${ext} files ${file.filename} ${names.length}/${file.parts?.length}/${plan.parts}`;
+    if (names[0] !== `test_art-1.${ext}` || !howto.includes(`test_art-${names.length}`)) bad += ` ${ext} names ${names[0]}`;
+    if (biggest > PART_CELLS) bad += ` ${ext} part of ${biggest} cells`;
+    if (got.size !== exp.size || [...exp].some(([k, v]) => got.get(k) !== v)) bad += ` ${ext} ${got.size} of ${exp.size} blocks`;
+    if (ext === 'schem') console.log(`     ${plan.box.join('x')} box (${Math.round(plan.cells / 1e6)} million cells) in ${names.length} parts of ${Math.round(plan.partCells / 1e6)} million cells together, ${ticks} progress calls`);
   }
-  console.log(`${bad ? 'FAIL' : 'ok  '} Huge build (3301 x 361 x 2646 box): datapack and commands work, .schem/.litematic refuse${bad}`);
+  console.log(`${bad ? 'FAIL' : 'ok  '} Huge build: datapack and commands whole, .schem/.litematic in parts that add up to the build${bad}`);
   if (bad) failed++;
 }
 
@@ -292,6 +362,20 @@ const strip = (id: string) => id.replace('minecraft:', '');
   const fnFile = Object.keys(zip).find(k => /\/function\/test_art_view\.mcfunction$/.test(k))!;
   if (!strFromU8(zip[fnFile]).includes('execute align xyz run tp @s ~0.93 ~ ~0.93 12.5 -25')) bad += ' _view function';
   console.log(`${bad ? 'FAIL' : 'ok  '} F3+C off-centre spot: rounded to the middle of block -1379 120 2491, or exactly ~0.93 ~ ~0.93${bad}`);
+  if (bad) failed++;
+}
+
+// The version picker starts on the newest release: VERSIONS is newest first and the default follows it
+{
+  let bad = '';
+  for (let i = 1; i < VERSIONS.length; i++) if (cmpVersion(VERSIONS[i - 1].id, VERSIONS[i].id) <= 0) bad += ` ${VERSIONS[i - 1].id} before ${VERSIONS[i].id}`;
+  if (DEFAULTS.blocks.version !== LATEST || versionById(LATEST) !== VERSIONS[0]) bad += ` default ${DEFAULTS.blocks.version}`;
+  if (versionOptions()[0][0] !== LATEST || versionOptions().length !== VERSIONS.length + 1) bad += ' options';
+  if (versionById('no such version') !== VERSIONS[0]) bad += ' unknown id';
+  // what palette.ts availableIn does with the setting (it reads blocks.json, which Node can't import here)
+  const has = (since: string, setting: string) => cmpVersion(since, versionById(setting).id) <= 0;
+  if (!has('1.20', LATEST) || has('1.20', '1.19.4') || !has(VERSIONS[0].id, LATEST)) bad += ' availableIn';
+  console.log(`${bad ? 'FAIL' : 'ok  '} Version picker: default "${LATEST}" is ${versionById(LATEST).label}, ${VERSIONS.length} versions newest first${bad}`);
   if (bad) failed++;
 }
 

@@ -11,7 +11,8 @@ export type Tag =
   | { t: 9; of: number; v: Tag[] } // list
   | { t: 10; v: Record<string, Tag> } // compound
   | { t: 11; v: ArrayLike<number> } // int array
-  | { t: 12; words: Uint32Array }; // long array as little-endian 32-bit words (lo, hi, lo, hi ...)
+  | { t: 12; words: Uint32Array } // long array as little-endian 32-bit words (lo, hi, lo, hi ...)
+  | { t: 7 | 12; later: number }; // byte or long array of this length whose data is streamed in afterwards: see writeNbtAround
 
 export const byte = (v: number): Tag => ({ t: 1, v });
 export const short = (v: number): Tag => ({ t: 2, v });
@@ -24,6 +25,8 @@ export const list = (of: number, v: Tag[]): Tag => ({ t: 9, of, v });
 export const comp = (v: Record<string, Tag>): Tag => ({ t: 10, v });
 export const ints = (v: ArrayLike<number>): Tag => ({ t: 11, v });
 export const longs = (words: Uint32Array): Tag => ({ t: 12, words });
+/** A byte (7) or long (12) array that writeNbtAround leaves out, to stream a big one without holding it whole. */
+export const later = (t: 7 | 12, length: number): Tag => ({ t, later: length });
 export const TAG = { byte: 1, short: 2, int: 3, long: 4, double: 6, string: 8, list: 9, compound: 10 } as const;
 
 const enc = new TextEncoder();
@@ -32,6 +35,7 @@ class Out {
   buf = new Uint8Array(1 << 16);
   dv = new DataView(this.buf.buffer);
   n = 0;
+  cut = -1; // where a later() array's data goes
   need(k: number) {
     if (this.n + k <= this.buf.length) return;
     let size = this.buf.length * 2;
@@ -51,6 +55,7 @@ class Out {
 }
 
 function payload(o: Out, tag: Tag) {
+  if ('later' in tag) { o.i32(tag.later); o.cut = o.n; return; }
   switch (tag.t) {
     case 1: o.u8(tag.v); break;
     case 2: o.i16(tag.v); break;
@@ -89,4 +94,15 @@ export function writeNbt(rootName: string, root: Tag): Uint8Array {
   o.s(rootName);
   payload(o, root);
   return o.buf.slice(0, o.n);
+}
+
+/** Writes a named root compound that holds one later() array: the bytes before that array's data and after it.
+ *  Before + the array's data + after is the whole file. */
+export function writeNbtAround(rootName: string, root: Tag): [Uint8Array, Uint8Array] {
+  const o = new Out();
+  o.u8(10);
+  o.s(rootName);
+  payload(o, root);
+  if (o.cut < 0) throw new Error('writeNbtAround: no later() array in the tree');
+  return [o.buf.slice(0, o.cut), o.buf.slice(o.cut, o.n)];
 }

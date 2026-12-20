@@ -1,8 +1,8 @@
 ﻿// Minecraft exports. Every format is set up so the viewer's feet block (local 0,0,0) lands on
 // the block the player stands in when pasting / placing / running the function.
 
-import { gzipSync, zipSync, strToU8 } from 'fflate';
-import { TAG, comp, int, ints, list, long, longs, short, str, bytes, writeNbt, type Tag } from './nbt.ts';
+import { Gzip, gzipSync, zipSync, strToU8 } from 'fflate';
+import { TAG, comp, int, ints, later, list, long, short, str, writeNbt, writeNbtAround, type Tag } from './nbt.ts';
 import { chainRule, cmpVersion, hasPlaceTemplate, packMajor, singularFolders, type McVersion } from './versions.ts';
 import { animCommands, animSupported, planAnimation, type AnimSettings } from './animate.ts';
 import { feetInBlock, type ViewInput } from '../core/camera.ts';
@@ -36,6 +36,7 @@ export interface ExportFile {
   filename: string;
   data: Uint8Array;
   mime: string;
+  parts?: ExportFile[]; // a build in parts: data is a zip of these (plus a how-to), to save one by one into a folder
 }
 
 const ns = (id: string) => (id.includes(':') ? id : 'minecraft:' + id);
@@ -43,7 +44,7 @@ export const safeName = (s: string) => s.toLowerCase().replace(/[^a-z0-9_-]+/g, 
 const fmt = (n: number) => String(+n.toFixed(2));
 
 /** The build plus the optional platform block: bounds, a palette with air first and each block's palette index.
- *  Kept sparse, so a build of any size fits in memory; dense() makes the full box for the formats that need it. */
+ *  Kept sparse, so a build of any size fits in memory; the dense formats stream the full box from it. */
 function toGrid(b: Build, platform: string) {
   const ids = [...b.ids];
   let pos = b.pos, blk = b.block, count = b.count;
@@ -77,47 +78,213 @@ function toGrid(b: Build, platform: string) {
   }
   return { min, size, palette, pal, count, pos, blk, ids };
 }
-type Grid = ReturnType<typeof toGrid>;
+// ---------- formats that store the whole box: .schem and .litematic ----------
+// They hold every cell of the build's box, air too, and WorldEdit and Litematica load all of it into memory.
+// A box bigger than PART_CELLS goes out as several parts, each with a tight box around its own blocks and
+// the same origin (the player's block), so they line up when pasted one after the other from the same spot.
 
-/** Formats that store every cell of the box (air too) refuse boxes above this: the browser would run out of memory. */
-export const DENSE_LIMIT = 150_000_000;
+/** Most cells in one .schem or .litematic file. */
+export const PART_CELLS = 150_000_000;
+/** Most parts for one build; past this the datapack is the way (it stores only the blocks). */
+export const MAX_PARTS = 40;
 
-/** Cells of the box (x + z*sx + y*sx*sz, Sponge order) holding palette indices; 0 = air. */
-function dense(g: Grid, format: string) {
-  const [sx, sy, sz] = g.size;
-  const vol = sx * sy * sz;
-  if (vol > DENSE_LIMIT) throw new Error(`${format} stores every block of the box, air too: ${sx} × ${sy} × ${sz} is ${Math.round(vol / 1e6)} million, the limit is ${DENSE_LIMIT / 1e6} million. Use the datapack or .nbt, or a smaller build.`);
-  const cells = g.palette.length <= 256 ? new Uint8Array(vol) : new Uint16Array(vol);
-  for (let i = 0; i < g.count; i++) {
-    const x = g.pos[i * 3] - g.min[0], y = g.pos[i * 3 + 1] - g.min[1], z = g.pos[i * 3 + 2] - g.min[2];
-    cells[x + z * sx + y * sx * sz] = g.pal[i];
+/** What a dense format needs: blocks with palette indices (0 = air) and the box around them. */
+interface Cells { min: number[]; size: number[]; palette: string[]; pal: Uint16Array; pos: Int32Array; count: number }
+interface Piece { idx: Uint32Array; min: number[]; size: number[] }
+const volume = (size: readonly number[]) => size[0] * size[1] * size[2];
+
+/** Cuts the blocks into pieces whose tight boxes hold at most `limit` cells (see bestCut). A piece that fits is
+ *  still cut when that saves more than half a part of air. A cut always leaves blocks on both sides, so it ends.
+ *  Bottom pieces first. */
+function cutBox(g: Cells, limit: number): Piece[] {
+  const all = new Uint32Array(g.count);
+  for (let i = 0; i < g.count; i++) all[i] = i;
+  const out: Piece[] = [], todo = [all];
+  while (todo.length) {
+    const idx = todo.pop()!;
+    const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
+    for (let k = 0; k < idx.length; k++) for (let a = 0; a < 3; a++) {
+      const v = g.pos[idx[k] * 3 + a];
+      if (v < min[a]) min[a] = v;
+      if (v > max[a]) max[a] = v;
+    }
+    const size = [0, 1, 2].map(a => max[a] - min[a] + 1);
+    if (idx.length < 2) { out.push({ idx, min, size }); continue; }
+    let [a, at, cost] = bestCut(g.pos, idx, min, size, limit);
+    if (volume(size) <= limit && !(cost < volume(size) + limit / 2)) { out.push({ idx, min, size }); continue; }
+    let nLow = 0;
+    for (let k = 0; k < idx.length; k++) if (g.pos[idx[k] * 3 + a] <= at) nLow++;
+    if (!nLow || nLow === idx.length) { // the middle of the longest side always splits
+      a = size[0] >= size[1] && size[0] >= size[2] ? 0 : size[1] >= size[2] ? 1 : 2;
+      at = Math.floor((min[a] + max[a]) / 2);
+      nLow = 0;
+      for (let k = 0; k < idx.length; k++) if (g.pos[idx[k] * 3 + a] <= at) nLow++;
+    }
+    const low = new Uint32Array(nLow), high = new Uint32Array(idx.length - nLow);
+    for (let k = 0, l = 0, h = 0; k < idx.length; k++) {
+      if (g.pos[idx[k] * 3 + a] <= at) low[l++] = idx[k]; else high[h++] = idx[k];
+    }
+    todo.push(high, low);
   }
-  return cells;
+  return out.sort((p, q) => p.min[1] - q.min[1] || p.min[2] - q.min[2] || p.min[0] - q.min[0]);
 }
 
-/** Size of the exported box (with the platform block), for the dense-format check. */
-export function boxSize(b: Build, platform: string) {
-  return toGrid(b, platform).size;
-}
-
-// ---------- WorldEdit / FAWE: Sponge schematic v2 ----------
-export function exportSchem(b: Build, o: ExportOptions): ExportFile {
-  const g = toGrid(b, o.platform);
-  const cells = dense(g, 'A .schem');
-  // one varint per cell: a single byte below 128, two bytes up to 16383
-  let varints: Uint8Array;
-  if (g.palette.length <= 128) varints = cells instanceof Uint8Array ? cells : Uint8Array.from(cells);
-  else {
-    let n = cells.length;
-    for (let i = 0; i < cells.length; i++) if (cells[i] >= 128) n++;
-    varints = new Uint8Array(n);
-    for (let i = 0, j = 0; i < cells.length; i++) {
-      const v = cells[i];
-      if (v >= 128) { varints[j++] = (v & 127) | 128; varints[j++] = v >>> 7; } else varints[j++] = v;
+/** Where to cut a piece: of 31 planes across each side, the one that leaves the least to write, counting the cells
+ *  of both halves' tight boxes plus half a part of cells for each file the halves will need. Fewer files and
+ *  less air than always halving: a 5 billion cell dust cloud went from 32 parts to 19.
+ *  Returns the axis, the last position on the low side and that cost (Infinity: no plane has blocks on both sides). */
+function bestCut(pos: Int32Array, idx: Uint32Array, min: number[], size: number[], limit: number): [number, number, number] {
+  const B = 32;
+  let best = Infinity, axis = 0, at = min[0];
+  const lo = new Float64Array(B * 3), hi = new Float64Array(B * 3);
+  const left = new Float64Array(B * 6), right = new Float64Array(B * 6); // bounds of bins below s / from s up
+  for (let a = 0; a < 3; a++) {
+    if (size[a] < 2) continue;
+    lo.fill(Infinity); hi.fill(-Infinity);
+    for (let k = 0; k < idx.length; k++) {
+      const i = idx[k] * 3, b = Math.min(B - 1, Math.floor(((pos[i + a] - min[a]) * B) / size[a]));
+      for (let c = 0; c < 3; c++) {
+        const v = pos[i + c];
+        if (v < lo[b * 3 + c]) lo[b * 3 + c] = v;
+        if (v > hi[b * 3 + c]) hi[b * 3 + c] = v;
+      }
+    }
+    for (let c = 0; c < 3; c++) {
+      left[c] = Infinity; left[3 + c] = -Infinity;
+      for (let s = 1; s < B; s++) {
+        left[s * 6 + c] = Math.min(left[(s - 1) * 6 + c], lo[(s - 1) * 3 + c]);
+        left[s * 6 + 3 + c] = Math.max(left[(s - 1) * 6 + 3 + c], hi[(s - 1) * 3 + c]);
+      }
+      right[(B - 1) * 6 + c] = lo[(B - 1) * 3 + c]; right[(B - 1) * 6 + 3 + c] = hi[(B - 1) * 3 + c];
+      for (let s = B - 2; s >= 0; s--) {
+        right[s * 6 + c] = Math.min(right[(s + 1) * 6 + c], lo[s * 3 + c]);
+        right[s * 6 + 3 + c] = Math.max(right[(s + 1) * 6 + 3 + c], hi[s * 3 + c]);
+      }
+    }
+    const vol = (t: Float64Array, s: number) => (t[s * 6 + 3] - t[s * 6] + 1) * (t[s * 6 + 4] - t[s * 6 + 1] + 1) * (t[s * 6 + 5] - t[s * 6 + 2] + 1);
+    for (let s = 1; s < B; s++) {
+      if (left[s * 6] === Infinity || right[s * 6] === Infinity) continue; // nothing on one side
+      const vl = vol(left, s), vr = vol(right, s);
+      const cost = vl + vr + (limit / 2) * (Math.ceil(vl / limit) + Math.ceil(vr / limit));
+      if (cost < best) { best = cost; axis = a; at = min[a] + Math.ceil((s * size[a]) / B) - 1; }
     }
   }
+  return [axis, at, best];
+}
+
+/** One piece as its own Cells, with a palette of only its blocks. */
+function pieceCells(g: Cells, p: Piece): Cells {
+  const n = p.idx.length, pos = new Int32Array(n * 3), pal = new Uint16Array(n);
+  const used = new Map<number, number>(), palette = ['air'];
+  for (let k = 0; k < n; k++) {
+    const i = p.idx[k];
+    pos[k * 3] = g.pos[i * 3]; pos[k * 3 + 1] = g.pos[i * 3 + 1]; pos[k * 3 + 2] = g.pos[i * 3 + 2];
+    let v = used.get(g.pal[i]);
+    if (v === undefined) { v = palette.length; used.set(g.pal[i], v); palette.push(g.palette[g.pal[i]]); }
+    pal[k] = v;
+  }
+  return { min: p.min, size: p.size, palette, pal, pos, count: n };
+}
+
+/** How a dense format would save this build: its whole box, and the parts it is cut into. */
+export function densePlan(b: Build, platform: string) {
+  const g = toGrid(b, platform);
+  const cells = volume(g.size);
+  const pieces = cells > PART_CELLS ? cutBox(g, PART_CELLS) : [{ min: g.min, size: g.size }];
+  return { box: g.size, cells, parts: pieces.length, partCells: pieces.reduce((n, p) => n + volume(p.size), 0) };
+}
+
+/** Called now and then while a big file is made; awaited, so the page can update in between. */
+export type Progress = (done: number, total: number) => void | Promise<void>;
+
+/** The cells of the box in Sponge and Litematica order (x fastest, then z, then y), a few layers at a time.
+ *  The same buffer is handed out each time: use it before asking for the next. */
+function* cellLayers(g: Cells): Generator<Uint8Array | Uint16Array> {
+  const [sx, sy, sz] = g.size, layer = sx * sz;
+  // the blocks sorted by layer (counting sort on y)
+  const start = new Uint32Array(sy + 1);
+  for (let i = 0; i < g.count; i++) start[g.pos[i * 3 + 1] - g.min[1] + 1]++;
+  for (let y = 0; y < sy; y++) start[y + 1] += start[y];
+  const order = new Uint32Array(g.count), at = start.slice(0, sy);
+  for (let i = 0; i < g.count; i++) order[at[g.pos[i * 3 + 1] - g.min[1]]++] = i;
+  const per = Math.max(1, Math.floor((1 << 22) / layer)); // about 4 million cells at a time
+  const buf = g.palette.length <= 256 ? new Uint8Array(Math.min(sy, per) * layer) : new Uint16Array(Math.min(sy, per) * layer);
+  for (let y0 = 0; y0 < sy; y0 += per) {
+    const y1 = Math.min(sy, y0 + per);
+    const out = buf.subarray(0, (y1 - y0) * layer);
+    out.fill(0);
+    for (let k = start[y0]; k < start[y1]; k++) {
+      const i = order[k];
+      out[(g.pos[i * 3] - g.min[0]) + (g.pos[i * 3 + 2] - g.min[2]) * sx + (g.pos[i * 3 + 1] - g.min[1] - y0) * layer] = g.pal[i];
+    }
+    yield out;
+  }
+}
+
+/** Sponge BlockData: one varint per cell, a single byte below 128, two bytes up to 16383. */
+function* varintLayers(g: Cells): Generator<Uint8Array> {
+  let buf = new Uint8Array(0);
+  for (const c of cellLayers(g)) {
+    if (g.palette.length <= 128) { yield c as Uint8Array; continue; }
+    let n = c.length;
+    for (let i = 0; i < c.length; i++) if (c[i] >= 128) n++;
+    if (buf.length < n) buf = new Uint8Array(n);
+    for (let i = 0, j = 0; i < c.length; i++) {
+      const v = c[i];
+      if (v >= 128) { buf[j++] = (v & 127) | 128; buf[j++] = v >>> 7; } else buf[j++] = v;
+    }
+    yield buf.subarray(0, n);
+  }
+}
+
+/** Litematica BlockStates: cell i at bits i*bits.. of the long array, low bits first, a value may span two longs.
+ *  Written as big-endian longs; a long the layers leave half filled is carried into the next layers. */
+function* packedLayers(g: Cells, bits: number): Generator<Uint8Array> {
+  const vol = volume(g.size);
+  let base = 0, carryLo = 0, carryHi = 0, words = new Uint32Array(0), bytes = new Uint8Array(0);
+  for (const c of cellLayers(g)) {
+    const end = base + c.length, first = Math.floor((base * bits) / 64);
+    const last = end === vol ? Math.ceil((end * bits) / 64) : Math.floor((end * bits) / 64); // longs that are done
+    const span = Math.ceil((end * bits) / 64) - first;
+    if (words.length < span * 2) words = new Uint32Array(span * 2); else words.fill(0, 0, span * 2);
+    words[0] = carryLo; words[1] = carryHi;
+    for (let j = 0; j < c.length; j++) {
+      const v = c[j];
+      if (!v) continue;
+      const bit = (base + j) * bits - first * 64;
+      const w = bit >>> 5, off = bit & 31;
+      words[w] |= v << off;
+      if (off + bits > 32) words[w + 1] |= v >>> (32 - off);
+    }
+    const done = last - first;
+    if (bytes.length < done * 8) bytes = new Uint8Array(done * 8);
+    const dv = new DataView(bytes.buffer);
+    for (let k = 0; k < done; k++) { dv.setUint32(k * 8, words[k * 2 + 1]); dv.setUint32(k * 8 + 4, words[k * 2]); }
+    carryLo = done < span ? words[done * 2] : 0;
+    carryHi = done < span ? words[done * 2 + 1] : 0;
+    base = end;
+    yield bytes.subarray(0, done * 8);
+  }
+}
+
+/** Gzips head + body + tail without holding the uncompressed file whole. */
+async function gzipStream(head: Uint8Array, body: Iterable<Uint8Array>, tail: Uint8Array, tick: () => void | Promise<void>) {
+  const out: Uint8Array[] = [];
+  const gz = new Gzip({ level: 1 }, d => { out.push(d); });
+  gz.push(head);
+  for (const chunk of body) { gz.push(chunk); await tick(); }
+  gz.push(tail, true);
+  const data = new Uint8Array(out.reduce((n, d) => n + d.length, 0));
+  let p = 0;
+  for (const d of out) { data.set(d, p); p += d.length; }
+  return data;
+}
+
+function schemFile(g: Cells, o: ExportOptions, name: string, tick: () => void | Promise<void>) {
   const pal: Record<string, Tag> = {};
   g.palette.forEach((id, i) => { pal[ns(id)] = int(i); });
+  let len = volume(g.size);
+  if (g.palette.length > 128) for (let i = 0; i < g.count; i++) if (g.pal[i] >= 128) len++;
   const root = comp({
     Version: int(2),
     DataVersion: int(o.version.dataVersion),
@@ -126,7 +293,7 @@ export function exportSchem(b: Build, o: ExportOptions): ExportFile {
     Length: short(g.size[2]),
     Offset: ints(g.min),
     Metadata: comp({
-      Name: str(o.name),
+      Name: str(name),
       Author: str(o.author),
       Date: long(Date.now()),
       // WorldEdit pastes local block (x,y,z) at player + WEOffset + (x,y,z)
@@ -136,37 +303,23 @@ export function exportSchem(b: Build, o: ExportOptions): ExportFile {
     }),
     PaletteMax: int(g.palette.length),
     Palette: comp(pal),
-    BlockData: bytes(varints),
     BlockEntities: list(TAG.compound, []),
+    BlockData: later(7, len),
   });
-  return { filename: `${o.name}.schem`, data: gzipSync(writeNbt('Schematic', root)), mime: 'application/octet-stream' };
+  const [head, tail] = writeNbtAround('Schematic', root);
+  return gzipStream(head, varintLayers(g), tail, tick);
 }
 
-// ---------- Litematica ----------
-export function exportLitematic(b: Build, o: ExportOptions): ExportFile {
-  const g = toGrid(b, o.platform);
-  const cells = dense(g, 'A .litematic');
-  const [sx, sy, sz] = g.size;
-  const vol = sx * sy * sz;
+function litematicFile(g: Cells, o: ExportOptions, name: string, region: string, tick: () => void | Promise<void>) {
+  const [sx, sy, sz] = g.size, vol = volume(g.size);
   const bits = Math.max(2, 32 - Math.clz32(g.palette.length - 1));
-  const nLongs = Math.ceil((vol * bits) / 64);
-  const words = new Uint32Array(nLongs * 2);
-  // Litematica order: (y*sizeZ + z)*sizeX + x, the same as Sponge's x + z*sx + y*sx*sz
-  for (let i = 0; i < vol; i++) {
-    const v = cells[i];
-    if (!v) continue;
-    const bit = i * bits;
-    const w = Math.floor(bit / 32), off = bit % 32;
-    words[w] |= v << off;
-    if (off + bits > 32) words[w + 1] |= v >>> (32 - off);
-  }
   const now = Date.now();
   const root = comp({
     MinecraftDataVersion: int(o.version.dataVersion),
     Version: int(cmpVersion(o.version.id, '1.17') >= 0 ? 6 : 5),
     SubVersion: int(1),
     Metadata: comp({
-      Name: str(o.name),
+      Name: str(name),
       Author: str(o.author),
       Description: str('Perspective art: stand on the marked spot and face the way the /tp command turns you.'),
       RegionCount: int(1),
@@ -177,20 +330,85 @@ export function exportLitematic(b: Build, o: ExportOptions): ExportFile {
       EnclosingSize: comp({ x: int(sx), y: int(sy), z: int(sz) }),
     }),
     Regions: comp({
-      [o.name]: comp({
+      [region]: comp({
         // the placement origin is the player's block; the region's min corner lands at origin + Position
         Position: comp({ x: int(g.min[0]), y: int(g.min[1]), z: int(g.min[2]) }),
         Size: comp({ x: int(sx), y: int(sy), z: int(sz) }),
         BlockStatePalette: list(TAG.compound, g.palette.map(id => comp({ Name: str(ns(id)) }))),
-        BlockStates: longs(words),
         TileEntities: list(TAG.compound, []),
         Entities: list(TAG.compound, []),
         PendingBlockTicks: list(TAG.compound, []),
         PendingFluidTicks: list(TAG.compound, []),
+        BlockStates: later(12, Math.ceil((vol * bits) / 64)),
       }),
     }),
   });
-  return { filename: `${o.name}.litematic`, data: gzipSync(writeNbt('', root)), mime: 'application/octet-stream' };
+  const [head, tail] = writeNbtAround('', root);
+  return gzipStream(head, packedLayers(g, bits), tail, tick);
+}
+
+/** One file, or for a big box its parts (name-1, name-2 ...) zipped together with a short how-to. */
+async function denseExport(b: Build, o: ExportOptions, ext: 'schem' | 'litematic', progress?: Progress): Promise<ExportFile> {
+  const g = toGrid(b, o.platform);
+  const pieces = volume(g.size) > PART_CELLS ? cutBox(g, PART_CELLS) : null;
+  if (pieces && pieces.length > MAX_PARTS) {
+    throw new Error(`it would take ${pieces.length} files (one holds ${PART_CELLS / 1e6} million blocks of its box, air too). Use the datapack, or a smaller build.`);
+  }
+  const total = pieces ? pieces.reduce((n, p) => n + volume(p.size), 0) : volume(g.size);
+  let done = 0;
+  const make = async (c: Cells, name: string, region: string) => {
+    let seen = 0;
+    const layer = c.size[0] * c.size[2];
+    const tick = async () => {
+      seen = Math.min(volume(c.size), seen + Math.max(1, Math.floor((1 << 22) / layer)) * layer);
+      if (progress) await progress(done + seen, total);
+    };
+    const data = await (ext === 'schem' ? schemFile(c, o, name, tick) : litematicFile(c, o, name, region, tick));
+    done += volume(c.size);
+    return data;
+  };
+  const mime = 'application/octet-stream';
+  if (!pieces) return { filename: `${o.name}.${ext}`, data: await make(g, o.name, o.name), mime };
+  const parts: ExportFile[] = [];
+  for (let k = 0; k < pieces.length; k++) {
+    const name = `${o.name}-${k + 1}`;
+    parts.push({ filename: `${name}.${ext}`, data: await make(pieceCells(g, pieces[k]), name, name), mime });
+  }
+  const files: Record<string, Uint8Array | [Uint8Array, { level: 0 }]> = {};
+  for (const p of parts) files[p.filename] = [p.data, { level: 0 }]; // gzipped already
+  files['how-to-paste.txt'] = strToU8(partsHowTo(o.name, ext, parts.length).join('\r\n') + '\r\n');
+  return { filename: `${o.name}-${ext}.zip`, data: zipSync(files), mime: 'application/zip', parts };
+}
+
+/** The steps for a build in parts, for the text file in the zip. */
+export function partsHowTo(name: string, ext: 'schem' | 'litematic', n: number): string[] {
+  const list = Array.from({ length: n }, (_, k) => `${name}-${k + 1}`);
+  if (ext === 'schem') {
+    return [
+      `Perspective art in ${n} parts: a .schem file holds at most ${PART_CELLS / 1e6} million blocks of its box, air too.`,
+      'Put the .schem files in config/worldedit/schematics (mod) or plugins/WorldEdit/schematics (server).',
+      'Stand in the block you look from and run these, without moving in between:',
+      '',
+      ...list.flatMap(p => [`//schem load ${p}`, '//paste -a']),
+    ];
+  }
+  return [
+    `Perspective art in ${n} parts: a .litematic file holds at most ${PART_CELLS / 1e6} million blocks of its box, air too.`,
+    'Put the .litematic files in .minecraft/schematics.',
+    'Stand in the block you look from and load every part (M, Load Schematics, pick it, Load Schematic), without moving in between:',
+    '',
+    ...list.map(p => `${p}.litematic`),
+  ];
+}
+
+// ---------- WorldEdit / FAWE: Sponge schematic v2 ----------
+export function exportSchem(b: Build, o: ExportOptions, progress?: Progress): Promise<ExportFile> {
+  return denseExport(b, o, 'schem', progress);
+}
+
+// ---------- Litematica ----------
+export function exportLitematic(b: Build, o: ExportOptions, progress?: Progress): Promise<ExportFile> {
+  return denseExport(b, o, 'litematic', progress);
 }
 
 // ---------- vanilla structure ----------

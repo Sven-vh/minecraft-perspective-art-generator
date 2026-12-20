@@ -1,6 +1,6 @@
 // Block palette: which blocks may be used for a given version and the user's choices.
 import data from './blocks.json';
-import { cmpVersion } from '../export/versions.ts';
+import { cmpVersion, versionById } from '../export/versions.ts';
 import type { Settings } from '../settings.ts';
 
 export interface Block {
@@ -20,7 +20,7 @@ export const PALETTE_SOURCE: string = (data as { source: string }).source;
 export const blockById = new Map(BLOCKS.map(b => [b.id, b]));
 export const NAMES: Record<string, string> = Object.fromEntries(BLOCKS.map(b => [b.id, b.name]));
 
-export const availableIn = (b: Block, version: string) => cmpVersion(b.since, version) <= 0;
+export const availableIn = (b: Block, version: string) => cmpVersion(b.since, versionById(version).id) <= 0;
 
 export function enabledBlocks(s: Settings): Block[] {
   const off = new Set(s.blocks.off);

@@ -14,8 +14,8 @@ import { BLOCKS, CATEGORIES, NAMES, availableIn, blockById, enabledBlocks, swatc
 import { renderControl, section, more, helpPair, esc, type Ctl, type Rendered } from './ui/controls.ts';
 import { Viewer, type CamMode } from './view/scene.ts';
 import type { GenRequest, GenResult } from './core/generate.ts';
-import { VERSIONS, versionById, hasPlaceTemplate, singularFolders } from './export/versions.ts';
-import { DENSE_LIMIT, afterBuild, boxSize, exportDatapack, exportLitematic, exportMaterials, exportMcfunction, exportSchem, exportStructure, placeOffset, relCoords, safeName, tpLine, type Build, type ExportOptions, type TpOptions } from './export/formats.ts';
+import { LATEST, versionById, versionOptions, hasPlaceTemplate, singularFolders } from './export/versions.ts';
+import { MAX_PARTS, PART_CELLS, afterBuild, densePlan, exportDatapack, exportLitematic, exportMaterials, exportMcfunction, exportSchem, exportStructure, placeOffset, relCoords, safeName, tpLine, type Build, type ExportFile, type ExportOptions, type Progress, type TpOptions } from './export/formats.ts';
 import { ANIM_DEFAULTS, ANIM_ORDERS, ANIM_STYLES, animSupported, distanceLabel, planAnimation, type AnimSettings } from './export/animate.ts';
 import { copyText, saveFile } from './download.ts';
 import { checkFolder, localInfo, pickFolder, saveToFolder, shortPath, type LocalInfo } from './folder.ts';
@@ -38,6 +38,14 @@ const store = {
   del(k: string) { try { localStorage.removeItem(k); } catch { /* ignore */ } },
 };
 let s: Settings = mergeSettings(parseStored(store.get(STORE)));
+// The version used to default to 1.21.11; now the default follows the newest release. Move the old default over once.
+if (!store.get('perspective-art.latest.v1')) {
+  if (s.blocks.version === '1.21.11' && store.get(STORE)) {
+    s.blocks.version = LATEST;
+    store.set(STORE, JSON.stringify(s));
+  }
+  store.set('perspective-art.latest.v1', '1');
+}
 const undoStack: string[] = [];
 const redoStack: string[] = [];
 let pendingUndo: string | null = null;
@@ -586,7 +594,7 @@ let f3Count = 0;
 function f3Box(sc: Scope, label: boolean): HTMLElement {
   const id = 'f3c-' + ++f3Count;
   const h = helpPair(F3_HELP, 'pasting from Minecraft');
-  const box = div('ctl f3', (label ? `<div class="ctl-head"><span class="ctl-lbl"><label for="${id}">Paste your spot from Minecraft</label>${h.button}</span></div>` : '')
+  const box = div('ctl f3', (label ? `<div class="ctl-head"><span class="ctl-lbl"><label for="${id}">Paste your direction from Minecraft</label>${h.button}</span></div>` : '')
     + `<input type="text" class="f3c-in" id="${id}" placeholder="Paste F3+C here (Ctrl+V)" spellcheck="false" autocomplete="off"${label ? '' : ' aria-label="Paste what F3+C copied"'}>
     <div class="f3c-out" hidden><p class="f3c-status"></p><button type="button" class="link-btn f3c-forget" title="Forget the pasted position: build it wherever you stand">Forget</button></div>${label ? h.text : ''}`);
   const inp = box.querySelector<HTMLInputElement>('input')!;
@@ -741,7 +749,7 @@ const YAW: Ctl = { k: 'range', path: 'view.yaw', label: 'Facing', min: -180, max
 const PITCH: Ctl = { k: 'range', path: 'view.pitch', label: 'Looking', min: -89, max: 89, step: 1, lo: -89, hi: 89, fmt: v => lookWords(v), help: "Up or down, as Minecraft's pitch: negative is up." };
 const SIZE: Ctl = { k: 'range', path: 'view.size', label: 'Picture size', min: 0.15, max: 1, step: 0.01, lo: 0.02, hi: 10, scale: 100, fmt: v => `${Math.round(v * 100)}% of the screen`, help: 'How much of the game window the picture fills: of its height, or of its width when the picture is wider than 16:9. Bigger means more blocks.', show: () => !s.image.pano };
 const FOV: Ctl = { k: 'range', path: 'view.fov', label: 'Minecraft FOV', min: 30, max: 110, step: 1, int: true, lo: 5, hi: 170, fmt: v => (v === 70 ? '70 (Normal)' : v === 110 ? '110 (Quake Pro)' : String(v)), help: 'Use the same FOV in Minecraft (Options, FOV), and set FOV Effects to 0% so sprinting or flying does not change it.', show: () => !s.image.pano };
-const VERSION: Ctl = { k: 'select', path: 'blocks.version', label: 'Minecraft version', options: VERSIONS.map(v => [v.id, v.label]), help: 'Blocks that are newer than your version are left out, and the files are made for this version.' };
+const VERSION: Ctl = { k: 'select', path: 'blocks.version', label: 'Minecraft version', options: versionOptions(), help: 'Blocks that are newer than your version are left out, and the files are made for this version. Latest follows the newest release.' };
 const SNAP: Ctl = { k: 'toggle', path: 'view.snap', label: 'Round to the nearest block', help: SNAP_HELP, show: () => s.view.at.length > 0 };
 const PANO_TOGGLE: Ctl = { k: 'toggle', path: 'image.pano', label: '360° panorama', help: 'For a picture that goes all the way round (equirectangular, twice as wide as tall): the art surrounds the spot and lines up whichever way you look.' };
 const PANO_NOTE = '360°: the picture surrounds you and lines up whichever way you look. Facing sets where its middle is.';
@@ -772,9 +780,9 @@ function buildEditor(root: HTMLElement) {
     root.appendChild(el);
   }
 
-  // Viewing spot
+  // Direction: where the player stands and looks
   {
-    const { el, body } = section('Viewing spot', true, SPOT_HELP);
+    const { el, body } = section('Direction', true, SPOT_HELP);
     body.appendChild(f3Box(sc, true));
     add(body, SNAP, sc);
     const panoNote = Object.assign(document.createElement('p'), { className: 'note', textContent: PANO_NOTE });
@@ -918,7 +926,7 @@ const STEPS: Step[] = [
     },
   },
   {
-    label: 'Spot', title: 'Where will you stand?', lead: 'The picture only lines up from one spot. The easiest way is to copy it from Minecraft:',
+    label: 'Direction', title: 'Which way will you look?', lead: 'The picture only lines up from one place, looking one way. The easiest way is to copy both from Minecraft:',
     build(body, sc) {
       body.appendChild(div('', `<ol class="howto">
         <li>In Minecraft, stand where people should look from, and face where the art should go.</li>
@@ -1142,7 +1150,13 @@ let fmt: Fmt = 'datapack';
   if (f && FORMATS.some(x => x.k === f.fmt)) fmt = f.fmt as Fmt;
 }
 let exOptsOpen = false;
-const fileName = (f: Fmt, name: string) => (f === 'datapack' ? `${name}-datapack.zip` : `${name}.${f === 'schem' ? 'schem' : f}`);
+const fileName = (f: Fmt, name: string, parts = 1) => (f === 'datapack' || parts > 1 ? `${name}-${f}.zip` : `${name}.${f}`);
+/** How .schem / .litematic would cut this build into files; worked out once per result and platform block. */
+let planMemo: { r: unknown; platform: string; plan: ReturnType<typeof densePlan> } | null = null;
+function densePlanNow(platform: string) {
+  if (!planMemo || planMemo.r !== result || planMemo.platform !== platform) planMemo = { r: result, platform, plan: densePlan(buildData(), platform) };
+  return planMemo.plan;
+}
 
 /** What you see from the spot, on the sky: the picture of the in-game view. */
 function viewCanvas(): HTMLCanvasElement {
@@ -1191,10 +1205,13 @@ function renderExport() {
   const lo = -64 - result.min[1], hi = 319 - result.max[1];
   const tall = result.max[1] - result.min[1] + 1;
   const reach = Math.ceil(Math.max(...[0, 2].flatMap(a => [Math.abs(result!.min[a]), Math.abs(result!.max[a]) + 1])) / 16);
-  const box = boxSize(buildData(), o.platform);
-  const cells = box[0] * box[1] * box[2];
-  const dense = cells > DENSE_LIMIT && (fmt === 'schem' || fmt === 'litematic');
-  const file = fileName(fmt, o.name);
+  // .schem and .litematic store their whole box, air too: a big one comes in parts
+  const plan = fmt === 'schem' || fmt === 'litematic' ? densePlanNow(o.platform) : null;
+  const parts = plan?.parts ?? 1;
+  const tooMany = parts > MAX_PARTS;
+  const file = fileName(fmt, o.name, parts);
+  const partList = `<b>${esc(o.name)}-1</b> to <b>${esc(o.name)}-${parts}</b>`;
+  const partsHelp = plan ? helpPair(`A .${fmt} file stores every block of its box, air too, and ${fmt === 'schem' ? 'WorldEdit' : 'Litematica'} loads all of it into memory. This box is ${plan.box.join(' × ')}: ${Math.round(plan.cells / 1e6).toLocaleString()} million blocks, more than one file holds. So it is cut into parts of at most ${PART_CELLS / 1e6} million, each with a tight box around its own blocks (${Math.round(plan.partCells / 1e6).toLocaleString()} million together). The datapack stores only the blocks, so it is quicker for a build this big.`, 'parts') : null;
   const pano = s.image.pano;
 
   // 3: what to do in Minecraft, for the picked format
@@ -1212,6 +1229,15 @@ function renderExport() {
     steps.push(`${stand}, in creative or spectator, and run:${cmd(`/function perspective:${o.name}`)}<span class="step-note">It builds the art${animated ? ' with the animation' : ''}${then ? `, ${then}` : ''}.</span>`);
     if (!tpOpts.move || !tpOpts.turn) steps.push(goSpot);
     if (hasPlaceTemplate(v)) after = `Undo it from the same spot with <code>/function perspective:${esc(o.name)}_clear</code>. ` + after;
+  } else if (fmt === 'schem' && parts > 1) {
+    steps.push(`${toFolder ? 'Put' : `Unzip <b>${esc(file)}</b> and put`} the ${parts} files ${partList} in <b>config/worldedit/schematics</b> (mod) or <b>plugins/WorldEdit/schematics</b> (server).`);
+    steps.push(`${stand}. Paste every part without moving in between, starting with:${cmd(`//schem load ${o.name}-1`)}${cmd('//paste -a')}<span class="step-note">Then the same for part 2 up to ${parts}: press <kbd>↑</kbd> in chat to bring a command back and change the number. <code>-a</code> skips air, so the terrain around it stays.</span>`);
+    steps.push(goSpot);
+  } else if (fmt === 'litematic' && parts > 1) {
+    steps.push(`${toFolder ? 'Put' : `Unzip <b>${esc(file)}</b> and put`} the ${parts} files ${partList} in <b>.minecraft/schematics</b>.`);
+    steps.push(`${stand}, open Litematica with <kbd>M</kbd>, click <b>Load Schematics</b>, pick part 1 and click <b>Load Schematic</b>. Load the other parts the same way, without moving in between: each is placed lined up with your feet.`);
+    steps.push('Build it block by block with the material list and Easy Place, or paste it in creative.');
+    steps.push(goSpot);
   } else if (fmt === 'schem') {
     steps.push(`Put <b>${esc(file)}</b> in <b>config/worldedit/schematics</b> (mod) or <b>plugins/WorldEdit/schematics</b> (server).`);
     steps.push(`${stand} and run:${cmd(`//schem load ${o.name}`)}${cmd('//paste -a')}<span class="step-note"><code>-a</code> skips air, so the terrain around it stays.</span>`);
@@ -1258,7 +1284,7 @@ function renderExport() {
       <div class="ex-sum-txt">
         <b>${result.count.toLocaleString()} blocks</b>
         <span>${size} blocks large</span>
-        <label class="ex-ver">For Minecraft <select id="ex-ver">${VERSIONS.map(x => `<option value="${x.id}"${x.id === v.id ? ' selected' : ''}>${esc(x.label)}</option>`).join('')}</select></label>
+        <label class="ex-ver">For Minecraft <select id="ex-ver">${versionOptions().map(([id, l]) => `<option value="${id}"${id === s.blocks.version ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select></label>
       </div>
     </div>
     <section class="ex-step">
@@ -1281,8 +1307,9 @@ function renderExport() {
           ${dp ? '<div class="ex-anim" id="ex-anim"></div>' : ''}
         </div>
       </div>
-      ${dense ? `<p class="ex-warn">Too big for this format: it stores every block of its ${box.join(' × ')} box, air too (${Math.round(cells / 1e6)} million, the limit is ${DENSE_LIMIT / 1e6} million). Use the datapack.</p>` : ''}
-      <button type="button" class="primary ex-go" data-x="${fmt}"${dense ? ' disabled' : ''}>${verb} ${esc(file)}</button>
+      ${tooMany ? `<p class="ex-warn">Too big for this format, even in parts: it would take ${parts} files. Use the datapack, or a shorter far distance. ${partsHelp!.button}</p>${partsHelp!.text}`
+        : parts > 1 ? `<p class="note ex-parts">Too big for one file, so it comes in <b>${parts} parts</b> that line up from the same spot.${toFolder ? '' : ' They are zipped together.'} ${partsHelp!.button}</p>${partsHelp!.text}` : ''}
+      <button type="button" class="primary ex-go" data-x="${fmt}"${tooMany ? ' disabled' : ''}>${verb} ${toFolder && parts > 1 ? `${parts} parts` : esc(file)}</button>
     </section>
     <section class="ex-step">
       <h3><span class="num">3</span>Build it in Minecraft</h3>
@@ -1528,21 +1555,29 @@ $('export-body').addEventListener('click', async e => {
   if (browserFolder() && !(await prepareDir())) { btn.innerHTML = label; delete btn.dataset.busy; return; }
   await new Promise(r => requestAnimationFrame(() => setTimeout(r))); // let "Saving…" show before the work
   let ok = false;
-  try { ok = await exportFile(x); } catch (err) { toast(`Could not export: ${(err as Error).message}`, 6000); }
+  try { ok = await exportFile(x, f => { btn.textContent = `Making it… ${Math.floor(f * 100)}%`; }); } catch (err) { toast(`Could not export: ${(err as Error).message}`, 6000); }
   btn.textContent = ok ? 'Saved ✓' : label;
   btn.classList.toggle('saved', ok);
   setTimeout(() => { btn.innerHTML = label; delete btn.dataset.busy; btn.classList.remove('saved'); }, ok ? 2400 : 0);
 });
 
-/** Makes one export and saves it, to the chosen folder or as a download. True when it was saved. */
-async function exportFile(x: string): Promise<boolean> {
+/** Makes one export and saves it, to the chosen folder or as a download. True when it was saved.
+ *  A big .schem / .litematic takes a while: it reports how far it is and lets the page update in between. */
+async function exportFile(x: string, onProgress?: (fraction: number) => void): Promise<boolean> {
   if (!result?.count) return false;
   const b = buildData(), o = exportOpts();
-  let file;
+  let last = performance.now();
+  const progress: Progress = async (done, total) => {
+    if (performance.now() - last < 80) return;
+    onProgress?.(done / total);
+    await new Promise(r => setTimeout(r));
+    last = performance.now();
+  };
+  let file: ExportFile | undefined;
   try {
     if (x === 'datapack') file = exportDatapack(b, o);
-    else if (x === 'schem') file = exportSchem(b, o);
-    else if (x === 'litematic') file = exportLitematic(b, o);
+    else if (x === 'schem') file = await exportSchem(b, o, progress);
+    else if (x === 'litematic') file = await exportLitematic(b, o, progress);
     else if (x === 'nbt') file = exportStructure(b, o);
     else if (x === 'mcfunction') file = exportMcfunction(b, o);
     else if (x === 'materials') file = exportMaterials(b, NAMES, o);
@@ -1555,6 +1590,28 @@ async function exportFile(x: string): Promise<boolean> {
     if (blob) file = { filename: `${o.name}-view.png`, data: new Uint8Array(await blob.arrayBuffer()), mime: 'image/png' };
   }
   if (!file) return false;
+  // a build in parts: into a folder each part as its own file, ready to load; as a download, the zip
+  const parts = file.parts;
+  const what = parts ? `${parts.length} parts (${parts[0].filename} to ${parts[parts.length - 1].filename})` : file.filename;
+  if (parts && (browserFolder() || (local && folder.on))) {
+    if (local && !folder.dir) { toast('Choose a folder first, or switch to Downloads.', 3600); return false; }
+    try {
+      let where = dirName();
+      for (const f of parts) {
+        if (browserFolder()) await writeToDir(f.filename, f.data);
+        else {
+          const r = await saveToFolder(folder.dir, f.filename, f.data);
+          if (r.error || !r.dir) throw new Error(r.error || 'unknown error');
+          where = shortPath(r.dir);
+        }
+      }
+      toast(`Saved ${what} in ${where}.`, 6000);
+      return true;
+    } catch (err) {
+      toast(`Could not save in that folder: ${(err as Error).message}`, 6000);
+      return false;
+    }
+  }
   if (browserFolder()) {
     try {
       const r = await writeToDir(file.filename, file.data);
@@ -1575,7 +1632,7 @@ async function exportFile(x: string): Promise<boolean> {
     return true;
   }
   const out = await saveFile(file.filename, file.data, file.mime);
-  if (out.ok) toast(`Saved ${file.filename}.`, 3600);
+  if (out.ok) toast(parts ? `Saved ${file.filename}, with ${what}.` : `Saved ${file.filename}.`, parts ? 6000 : 3600);
   else toast(out.message || 'Could not save the file.');
   return out.ok;
 }
