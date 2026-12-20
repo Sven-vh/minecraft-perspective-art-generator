@@ -530,8 +530,7 @@ function applyFacing(text: string, strict: boolean): boolean {
     if (f.pos) s.view.at = f.pos.map(n => Math.round(n * 100) / 100);
   });
   const look = f.pitch < 0 ? `${-f.pitch}° up` : f.pitch > 0 ? `${f.pitch}° down` : 'level';
-  let msg = `Facing ${f.yaw}° (${compass(f.yaw)}), looking ${look}.`;
-  if (f.pos) msg += ' ' + spotText();
+  let msg = `Facing ${f.yaw}° (${compass(f.yaw)}), looking ${look}.`; // the spot is under the toggle below, kept current
   if (!sky() && f.pitch < 10) msg += ' Floor and room layouts need you to look down: pick another layout or look down before F3+C.';
   if (hint) hint.textContent = msg;
   return true;
@@ -1231,12 +1230,13 @@ window.addEventListener('paste', e => {
   // F3+C pasted anywhere outside a text field sets the direction
   if ((e.target as HTMLElement)?.closest?.('input,textarea,select,[contenteditable]')) return;
   const text = e.clipboardData?.getData('text/plain') || '';
-  if (parseFacing(text, true)) {
+  const pasted = parseFacing(text, true);
+  if (pasted) {
     e.preventDefault();
     const inp = document.getElementById('f3c') as HTMLInputElement | null;
     if (inp) inp.value = text.trim();
     applyFacing(text, true);
-    toast(document.getElementById('f3c-hint')?.textContent || 'Direction set from Minecraft.', 4200);
+    toast(`${document.getElementById('f3c-hint')?.textContent || 'Direction set from Minecraft.'}${pasted.pos ? ' ' + spotText() : ''}`, 5200);
   }
 });
 function isPicture(f: File) { return f.type.startsWith('image/') || /\.(hdr|pic|rgbe)$/i.test(f.name); }
