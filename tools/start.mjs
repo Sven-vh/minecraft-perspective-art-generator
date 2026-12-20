@@ -18,8 +18,8 @@ const openBrowser = (u) => {
 // already running (run.bat started twice)? then just open it again
 try {
   const res = await fetch(url, { signal: AbortSignal.timeout(800) });
-  if ((await res.text()).includes('<title>Anamorph')) {
-    console.log(`Anamorph is already running at ${url}, opening it.`);
+  if ((await res.text()).includes('<title>Perspective Art Generator')) {
+    console.log(`Perspective Art Generator is already running at ${url}, opening it.`);
     openBrowser(url);
     process.exit(0);
   }
@@ -34,7 +34,7 @@ const newest = (p) => {
 const built = join(root, 'dist', 'index.html');
 const sources = ['src', 'index.html', 'package.json', 'package-lock.json', 'vite.config.ts'].map(f => join(root, f));
 if (!existsSync(built) || Math.max(...sources.map(newest)) > statSync(built).mtimeMs) {
-  console.log('Building Anamorph (only after the code changed)...');
+  console.log('Building Perspective Art Generator (only after the code changed)...');
   await build({ root, logLevel: 'warn' });
 }
 
@@ -45,7 +45,7 @@ try {
   console.error(`\nPort ${PORT} is used by another program: ${e.message}`);
   process.exit(1);
 }
-console.log(`\n  Anamorph is running at ${url}\n  Keep this window open while you use it. Close it (or press Ctrl+C) to stop.\n`);
+console.log(`\n  Perspective Art Generator is running at ${url}\n  Keep this window open while you use it. Close it (or press Ctrl+C) to stop.\n`);
 openBrowser(url);
 const stop = () => server.close().finally(() => process.exit(0));
 process.on('SIGINT', stop);

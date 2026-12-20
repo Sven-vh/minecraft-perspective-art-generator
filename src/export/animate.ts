@@ -1,7 +1,7 @@
 // Build animations with block display entities: every block starts in a "start pose" (a display transformation) and
 // glides into place with interpolation_duration / start_interpolation. Shared by the datapack export and the preview,
 // so the preview moves exactly like Minecraft: translation and scale linear, rotation slerp, both towards identity.
-import { EYE_HEIGHT, makeCamera, type ViewInput } from '../core/camera.ts';
+import { eyeOf, makeCamera, type ViewInput } from '../core/camera.ts';
 import { cmpVersion, type McVersion } from './versions.ts';
 
 export type AnimStyle = 'unfold' | 'flyin' | 'drop' | 'grow';
@@ -65,7 +65,7 @@ const rotate = (q: number[], v: number[]) => {
 /** Start poses and delays for every block. Positions are block corners relative to the feet block. */
 export function planAnimation(pos: Int32Array, count: number, view: ViewInput, a: AnimSettings, seed = 7): AnimPlan {
   const cam = makeCamera(view, 1);
-  const E = [0.5, EYE_HEIGHT[view.eye], 0.5];
+  const E = eyeOf(view);
   const rnd = rng(seed);
   const t = new Float32Array(count * 3), k = new Float32Array(count).fill(1), q = new Float32Array(count * 4), rank = new Float32Array(count);
   const dur = Math.max(1, Math.round(a.duration * 20));
