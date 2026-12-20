@@ -1,6 +1,7 @@
 node_modules/
 dist/
-# the full-size source of public/samples/panorama.hdr (81 MB); tools/shrink-hdr.ts makes the small one
+# full-size sources of the samples (public/samples/panorama.hdr is Poly Haven's venice_sunset_4k.hdr,
+# made smaller with tools/shrink-hdr.ts)
 samples-src/
 *.log
 .DS_Store
