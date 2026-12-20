@@ -1,0 +1,6 @@
+node_modules/
+dist/
+# the full-size source of public/samples/panorama.hdr (81 MB); tools/shrink-hdr.ts makes the small one
+samples-src/
+*.log
+.DS_Store
