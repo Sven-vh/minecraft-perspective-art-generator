@@ -161,8 +161,9 @@ input[type=range]:active::-webkit-slider-thumb { border-color: var(--accent); }
 .mini-range input[type=range] { width: 110px; flex: none; margin: 0; }
 .mini-range input[type=range]::-webkit-slider-runnable-track { background: var(--line); }
 
-.switch { display: inline-flex; align-items: center; gap: 10px; cursor: pointer; font-size: 14px; font-weight: 500; min-height: 28px; }
-.switch input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.switch { position: relative; display: inline-flex; align-items: center; gap: 10px; cursor: pointer; font-size: 14px; font-weight: 500; min-height: 28px; }
+/* the real checkbox sits invisibly under its switch: placed anywhere else, focusing it on a click scrolls the page there */
+.switch input { position: absolute; left: 0; top: 50%; margin: 0; opacity: 0; width: 1px; height: 1px; }
 .switch .track { width: 38px; height: 22px; border-radius: 11px; background: var(--line); position: relative; flex: none; transition: background 0.15s; }
 .switch .track::after { content: ''; position: absolute; left: 3px; top: 3px; width: 16px; height: 16px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25); transition: transform 0.15s; }
 .switch input:checked + .track { background: var(--ink); }
