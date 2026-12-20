@@ -1,0 +1,26 @@
+{
+  "name": "anamorph",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Turn a picture into perspective (anamorphic) voxel art that only lines up from one spot, and export it to Minecraft.",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "start": "node tools/start.mjs",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "palette": "node tools/build_palette.mjs",
+    "test": "node --experimental-strip-types tests/run.ts && node --experimental-strip-types tests/exports.ts && node --experimental-strip-types tests/facing.ts && node --experimental-strip-types tests/pano.ts"
+  },
+  "dependencies": {
+    "@fontsource/inter": "^5.3.1",
+    "@fontsource/space-grotesk": "^5.3.1",
+    "fflate": "^0.8.3",
+    "three": "^0.187.0"
+  },
+  "devDependencies": {
+    "@types/three": "^0.187.0",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.1"
+  }
+}

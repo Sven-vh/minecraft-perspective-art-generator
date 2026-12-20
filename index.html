@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Anamorph: perspective art maker for Minecraft</title>
+  <meta name="description" content="Turn any picture into perspective art made of blocks: a jumble that snaps into your picture from one spot. 3D preview, 360° panoramas, and export to Minecraft as a datapack, .schem or .litematic. Free, in your browser.">
+  <link rel="canonical" href="https://sven-vh.github.io/anamorph/">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://sven-vh.github.io/anamorph/">
+  <meta property="og:title" content="Anamorph: perspective art maker for Minecraft">
+  <meta property="og:description" content="Turn any picture into blocks that only line up from one spot. Preview it in 3D and export it to Minecraft.">
+  <meta property="og:image" content="https://sven-vh.github.io/anamorph/og.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="theme-color" content="#14161c">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='3' y='9' width='8' height='8' fill='%23ff4f1f'/%3E%3Crect x='14' y='4' width='6' height='6' fill='%23ffb703'/%3E%3Crect x='21' y='14' width='9' height='9' fill='%23219ebc'/%3E%3Crect x='10' y='20' width='5' height='5' fill='%2314161c'/%3E%3C/svg%3E">
+</head>
+<body>
+  <div class="app">
+    <header class="top">
+      <div class="brand">
+        <svg class="logo" viewBox="0 0 32 32" aria-hidden="true"><rect x="3" y="9" width="8" height="8" fill="#ff4f1f"/><rect x="14" y="4" width="6" height="6" fill="#ffb703"/><rect x="21" y="14" width="9" height="9" fill="#219ebc"/><rect x="10" y="20" width="5" height="5" fill="currentColor"/></svg>
+        <h1>Anamorph</h1>
+        <p class="tagline">Picture to perspective art, for Minecraft</p>
+      </div>
+      <div class="top-actions">
+        <button type="button" class="icon-btn" id="undo" title="Undo (Ctrl+Z)" aria-label="Undo"><svg viewBox="0 0 20 20"><path d="M7 5L3 9l4 4M3.5 9H12a5 5 0 010 10h-2"/></svg></button>
+        <button type="button" class="icon-btn" id="redo" title="Redo (Ctrl+Y)" aria-label="Redo"><svg viewBox="0 0 20 20"><path d="M13 5l4 4-4 4M16.5 9H8a5 5 0 000 10h2"/></svg></button>
+        <button type="button" class="ghost-btn" id="reset">Reset</button>
+        <button type="button" class="primary" id="export-open"><span class="long">Export to Minecraft</span><span class="short">Export</span></button>
+      </div>
+    </header>
+
+    <main class="stage" id="stage">
+      <div class="viewport" id="viewport">
+        <div class="mcframe" id="mcframe" hidden></div>
+        <img class="ghost" id="ghost" alt="" hidden>
+        <div class="drop-hint" id="drop-hint" hidden>Drop the picture anywhere</div>
+      </div>
+
+      <div class="viewbar" role="toolbar" aria-label="Camera">
+        <div class="seg cam-seg" role="radiogroup" aria-label="Camera mode">
+          <button type="button" role="radio" data-mode="orbit" title="Look around the build (1)">Orbit</button>
+          <button type="button" role="radio" data-mode="spot" title="Stand on the viewing spot (2)">From the spot</button>
+          <button type="button" role="radio" data-mode="fly" title="Fly around: WASD, Space, Q, drag to look (3)">Fly</button>
+        </div>
+        <button type="button" class="pill" id="reveal" title="Glide from the side into the spot (R)"><svg viewBox="0 0 20 20"><path d="M6 4l10 6-10 6z"/></svg>Reveal</button>
+        <div class="spot-tools" id="spot-tools" hidden>
+          <label class="mini-range"><span><span class="long">Step aside</span><span class="short">Aside</span></span><input type="range" id="aside" min="-8" max="8" step="0.25" value="0"><output id="aside-o">0</output></label>
+          <label class="switch small"><input type="checkbox" role="switch" id="sway"><span class="track"></span><span>Sway</span></label>
+          <label class="switch small"><input type="checkbox" role="switch" id="ghost-on"><span class="track"></span><span><span class="long">Overlay picture</span><span class="short">Overlay</span></span></label>
+        </div>
+        <button type="button" class="icon-btn" id="shot" title="Save a screenshot" aria-label="Save a screenshot"><svg viewBox="0 0 20 20"><path d="M3 7h3l1.5-2h5L14 7h3v9H3z"/><circle cx="10" cy="11.5" r="3"/></svg></button>
+        <button type="button" class="icon-btn" id="rec" title="Record the reveal as a video" aria-label="Record the reveal as a video"><svg viewBox="0 0 20 20"><rect x="2.5" y="5.5" width="10.5" height="9" rx="1.5"/><path d="M13 9l4.5-2.5v7L13 11"/></svg></button>
+      </div>
+
+      <p class="flyhelp" id="flyhelp" hidden>WASD to move · Space / Q up and down · drag to look · wheel for speed</p>
+
+      <div class="status" id="status" aria-live="polite"><span class="bar"><span id="bar"></span></span><span id="status-text">Starting…</span></div>
+
+      <aside class="compare" id="compare" aria-label="Result from the viewing spot">
+        <div class="cmp-head"><h2>Seen from the spot</h2><span class="cmp-sum" id="cmp-sum"></span><button type="button" class="icon-btn" id="cmp-toggle" aria-expanded="true" aria-controls="cmp-body" aria-label="Hide the comparison"><svg viewBox="0 0 20 20"><path d="M5 8l5 5 5-5"/></svg></button></div>
+        <div class="cmp-body" id="cmp-body">
+        <div class="cmp-figs">
+          <figure><canvas id="cmp-target" width="10" height="10"></canvas><figcaption>Your picture</figcaption></figure>
+          <figure><canvas id="cmp-render" width="10" height="10"></canvas><figcaption>In Minecraft, from the spot</figcaption></figure>
+        </div>
+        <dl class="stats" id="stats"></dl>
+        <p class="warn" id="warn" hidden></p>
+        </div>
+      </aside>
+    </main>
+
+    <aside class="side" id="side" aria-label="Settings"></aside>
+  </div>
+
+  <dialog id="export" aria-labelledby="export-title">
+    <form method="dialog" class="dlg">
+      <header class="dlg-head">
+        <h2 id="export-title">Export to Minecraft</h2>
+        <button type="submit" class="icon-btn" aria-label="Close"><svg viewBox="0 0 20 20"><path d="M5 5l10 10M15 5L5 15"/></svg></button>
+      </header>
+      <div class="dlg-body" id="export-body"></div>
+    </form>
+  </dialog>
+
+  <dialog id="about" class="small-dlg" aria-labelledby="about-title">
+    <form method="dialog" class="dlg">
+      <header class="dlg-head">
+        <h2 id="about-title">About Anamorph</h2>
+        <button type="submit" class="icon-btn" aria-label="Close"><svg viewBox="0 0 20 20"><path d="M5 5l10 10M15 5L5 15"/></svg></button>
+      </header>
+      <div class="dlg-body about">
+        <p><b>Anamorph turns a picture into perspective art made of blocks.</b> From one spot the blocks line up into your picture; take a step and it falls apart into a jumble. It works for flat pictures and for 360° panoramas that surround you.</p>
+        <h3>How it works</h3>
+        <ol>
+          <li>Pick a sample or drop in your own picture (PNG with transparency works best, or an .hdr panorama).</li>
+          <li>Choose how the blocks are spread out under <b>Layout</b>, and where you stand under <b>Viewing spot</b>.</li>
+          <li>Check it in the 3D view: <b>From the spot</b> shows what you will see in the game, <b>Reveal</b> plays the trick.</li>
+          <li><b>Export</b> it as a datapack (vanilla, one command), a WorldEdit .schem, a Litematica .litematic or a structure .nbt, and look from the spot in your world.</li>
+        </ol>
+        <p>Everything runs in your browser: your pictures are not uploaded anywhere.</p>
+        <h3>Free</h3>
+        <p>Anamorph is free, with every feature and no ads.</p>
+        <h3>Who makes it</h3>
+        <p>Anamorph is made by <a href="https://www.svenvh.nl/" target="_blank" rel="noopener">Sven van Huessen</a> in the Netherlands, who is responsible for it. Questions, ideas or problems: <a href="mailto:svanhuessen@gmail.com">svanhuessen@gmail.com</a>. See also the <a href="privacy.html" target="_blank">privacy statement</a>.</p>
+        <p class="disclaimer">NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT.</p>
+      </div>
+    </form>
+  </dialog>
+
+  <div class="toast" id="toast" role="status" aria-live="polite" popover="manual"></div>
+  <input type="file" id="file" accept="image/*,.hdr" hidden>
+  <input type="file" id="texfile" accept=".jar,.zip" hidden>
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>
