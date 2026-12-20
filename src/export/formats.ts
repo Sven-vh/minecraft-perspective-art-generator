@@ -5,7 +5,7 @@ import { gzipSync, zipSync, strToU8 } from 'fflate';
 import { TAG, comp, int, ints, list, long, longs, short, str, bytes, writeNbt, type Tag } from './nbt.ts';
 import { chainRule, cmpVersion, hasPlaceTemplate, packMajor, singularFolders, type McVersion } from './versions.ts';
 import { animCommands, animSupported, planAnimation, type AnimSettings } from './animate.ts';
-import type { ViewInput } from '../core/camera.ts';
+import { feetInBlock, type ViewInput } from '../core/camera.ts';
 
 export interface Build {
   count: number;
@@ -28,7 +28,7 @@ export interface ExportOptions {
 }
 
 export interface TpOptions {
-  move: boolean; // put the player in the middle of their block, feet on its floor
+  move: boolean; // put the player on the spot in their block: its middle, or the exact spot pasted from Minecraft
   turn: boolean; // turn the player to the viewing direction
 }
 
@@ -39,7 +39,7 @@ export interface ExportFile {
 }
 
 const ns = (id: string) => (id.includes(':') ? id : 'minecraft:' + id);
-export const safeName = (s: string) => s.toLowerCase().replace(/[^a-z0-9_-]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 40) || 'anamorph';
+export const safeName = (s: string) => s.toLowerCase().replace(/[^a-z0-9_-]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 40) || 'perspective_art';
 const fmt = (n: number) => String(+n.toFixed(2));
 
 /** The build plus the optional platform block: bounds, a palette with air first and each block's palette index.
@@ -251,16 +251,18 @@ export function commandLines(b: Build, platform: string, air = false): string[] 
   return lines;
 }
 
-/** The /tp that puts the player on the spot (middle of the block, feet on its floor) and/or turns them to face the art. */
-export function tpLine(o: Pick<ExportOptions, 'yaw' | 'pitch'>, tp: TpOptions = { move: true, turn: true }): string | null {
+/** The /tp that puts the player on the spot in their block (its middle, feet on its floor, or the exact spot pasted
+ *  from Minecraft) and/or turns them to face the art. */
+export function tpLine(o: Pick<ExportOptions, 'yaw' | 'pitch' | 'view'>, tp: TpOptions = { move: true, turn: true }): string | null {
   const rot = ` ${fmt(o.yaw)} ${fmt(o.pitch)}`;
-  if (tp.move) return `execute align xyz run tp @s ~0.5 ~ ~0.5${tp.turn ? rot : ''}`;
+  const at = (o.view ? feetInBlock(o.view) : [0.5, 0, 0.5]).map(n => (n ? `~${fmt(n)}` : '~')).join(' ');
+  if (tp.move) return `execute align xyz run tp @s ${at}${tp.turn ? rot : ''}`;
   return tp.turn ? `tp @s ~ ~ ~${rot}` : null;
 }
 
 /** What the build does with the player afterwards, for comments and messages: "then puts you ... ". */
 export function afterBuild(tp: TpOptions = { move: true, turn: true }) {
-  return tp.move && tp.turn ? 'then puts you on the spot facing it' : tp.move ? 'then puts you in the middle of your block' : tp.turn ? 'then turns you to face it' : '';
+  return tp.move && tp.turn ? 'then puts you on the spot facing it' : tp.move ? 'then puts you on the spot' : tp.turn ? 'then turns you to face it' : '';
 }
 
 export function exportMcfunction(b: Build, o: ExportOptions): ExportFile {
@@ -297,7 +299,7 @@ export const chunkCount = (size: readonly number[]) => (Math.floor(size[0] / 16)
 export function exportDatapack(b: Build, o: ExportOptions): ExportFile {
   const v = o.version;
   const files: Record<string, Uint8Array> = {};
-  const desc = `Anamorph: ${o.name}`;
+  const desc = `Perspective art: ${o.name}`;
   const pack: Record<string, unknown> = { description: desc };
   if (packMajor(v) >= 15) {
     // loads on 1.20 through 26.x: exact format for 1.20/1.20.1, a range for later versions
@@ -317,19 +319,19 @@ export function exportDatapack(b: Build, o: ExportOptions): ExportFile {
     const s = structureNbt(b, o);
     const clear = structureNbt(b, o, true);
     for (const d of stDirs) {
-      files[`data/anamorph/${d}/${o.name}.nbt`] = s.data;
-      files[`data/anamorph/${d}/${o.name}_clear.nbt`] = clear.data;
+      files[`data/perspective/${d}/${o.name}.nbt`] = s.data;
+      files[`data/perspective/${d}/${o.name}_clear.nbt`] = clear.data;
     }
     const n = o.name;
     const at = relCoords(s.min);
-    const tag = `am_${n}`;
-    const obj = `am.${n}`;
+    const tag = `pa_${n}`;
+    const obj = `pa.${n}`;
     const marker = `@e[type=marker,tag=${tag},limit=1]`;
     const tiles = forceTiles(s.min, s.size);
     const chunks = chunkCount(s.size);
     const waitS = Math.max(60, Math.ceil(chunks / 15)); // new chunks generate at very roughly 15-50 a second
     const kill = [`kill @e[type=block_display,tag=${tag}]`, `kill @e[type=marker,tag=${tag}]`];
-    const stopAll = ['load', 'clear_load', 'go', 'done'].map(f => `schedule clear anamorph:${n}_${f}`);
+    const stopAll = ['load', 'clear_load', 'go', 'done'].map(f => `schedule clear perspective:${n}_${f}`);
     const release = [...tiles.map(c => `execute at ${marker} run forceload remove ${c}`), `kill @e[type=marker,tag=${tag}]`];
     const begin = (what: string) => [
       ...stopAll,
@@ -344,19 +346,19 @@ export function exportDatapack(b: Build, o: ExportOptions): ExportFile {
     const loader = (self: string, template: string, ok: string) => [
       `# Places ${template} once every chunk it covers is loaded (/place template refuses otherwise). Tries again every 5 ticks.`,
       `scoreboard players set #ok ${obj} 0`,
-      `execute at ${marker} store success score #ok ${obj} run place template anamorph:${template} ${at}`,
-      `execute if score #ok ${obj} matches 1 run function anamorph:${ok}`,
+      `execute at ${marker} store success score #ok ${obj} run place template perspective:${template} ${at}`,
+      `execute if score #ok ${obj} matches 1 run function perspective:${ok}`,
       `execute if score #ok ${obj} matches 0 run scoreboard players add #try ${obj} 1`,
       `execute if score #ok ${obj} matches 0 if score #try ${obj} matches 4 run tellraw @a {"text":"Loading the chunks under ${n}, this can take a moment...","color":"gray"}`,
-      `execute if score #ok ${obj} matches 0 if score #try ${obj} matches ..${waitS * 4} run schedule function anamorph:${self} 5t`,
-      `execute if score #ok ${obj} matches 0 if score #try ${obj} matches ${waitS * 4 + 1}.. run function anamorph:${n}_failed`,
+      `execute if score #ok ${obj} matches 0 if score #try ${obj} matches ..${waitS * 4} run schedule function perspective:${self} 5t`,
+      `execute if score #ok ${obj} matches 0 if score #try ${obj} matches ${waitS * 4 + 1}.. run function perspective:${n}_failed`,
     ].join('\n');
     const animated = !!(o.anim?.on && o.view && animSupported(v));
     fn[n] = [
       `# Builds the art around you so that your block is the viewing spot${then ? ', ' + then : ''}.${animated ? ' Animated: block displays glide into place, then turn into real blocks.' : ''}`,
       ...begin('placed'),
       ...(tp ? [tp] : []),
-      `function anamorph:${n}_load`,
+      `function perspective:${n}_load`,
     ].join('\n');
     if (animated) {
       // block displays glide into place, then the real blocks replace them (see animate.ts). Clearing the area
@@ -366,15 +368,15 @@ export function exportDatapack(b: Build, o: ExportOptions): ExportFile {
       fn[`${n}_start`] = [
         `# The chunks are loaded and the area is clear: spawn the block displays and set them moving.`,
         ...(o.platform ? [`execute at ${marker} run setblock ~ ~-1 ~ minecraft:${o.platform}`] : []),
-        `execute at ${marker} run function anamorph:${n}_spawn`,
-        `schedule function anamorph:${n}_go 2t`,
-        `tellraw @a [{"text":"Building ${n}... ","color":"green"},{"text":"Watch from the viewing spot (F1 hides the hand). Undo from there: /function anamorph:${n}_clear","color":"gray"}]`,
+        `execute at ${marker} run function perspective:${n}_spawn`,
+        `schedule function perspective:${n}_go 2t`,
+        `tellraw @a [{"text":"Building ${n}... ","color":"green"},{"text":"Watch from the viewing spot (F1 hides the hand). Undo from there: /function perspective:${n}_clear","color":"gray"}]`,
       ].join('\n');
       fn[`${n}_spawn`] = [`# ${b.count} block displays in their start pose.`, ...a.start].join('\n');
-      fn[`${n}_go`] = [`# Sets the displays moving, group by group.`, ...a.go, `schedule function anamorph:${n}_done ${a.doneAfter}t`].join('\n');
+      fn[`${n}_go`] = [`# Sets the displays moving, group by group.`, ...a.go, `schedule function perspective:${n}_done ${a.doneAfter}t`].join('\n');
       fn[`${n}_done`] = [
         `# Swaps the displays for real blocks, then lets the chunks unload again.`,
-        `execute at ${marker} run place template anamorph:${n} ${at}`,
+        `execute at ${marker} run place template perspective:${n} ${at}`,
         `kill @e[type=block_display,tag=${tag}]`,
         ...release,
       ].join('\n');
@@ -383,10 +385,10 @@ export function exportDatapack(b: Build, o: ExportOptions): ExportFile {
       fn[`${n}_built`] = [
         `# Placed: let the chunks unload again.`,
         ...release,
-        `tellraw @a [{"text":"Built ${n}. ","color":"green"},{"text":"Look from the viewing spot (F1 hides the hand). Undo from there: /function anamorph:${n}_clear","color":"gray"}]`,
+        `tellraw @a [{"text":"Built ${n}. ","color":"green"},{"text":"Look from the viewing spot (F1 hides the hand). Undo from there: /function perspective:${n}_clear","color":"gray"}]`,
       ].join('\n');
     }
-    fn[`${n}_clear`] = [`# Removes the art again. Run it from the same viewing spot.`, ...begin('cleared'), `function anamorph:${n}_clear_load`].join('\n');
+    fn[`${n}_clear`] = [`# Removes the art again. Run it from the same viewing spot.`, ...begin('cleared'), `function perspective:${n}_clear_load`].join('\n');
     fn[`${n}_clear_load`] = loader(`${n}_clear_load`, `${n}_clear`, `${n}_cleared`);
     fn[`${n}_cleared`] = [`# Cleared: let the chunks unload again.`, ...release, `tellraw @a {"text":"Removed ${n}.","color":"green"}`].join('\n');
     fn[`${n}_failed`] = [
@@ -395,18 +397,18 @@ export function exportDatapack(b: Build, o: ExportOptions): ExportFile {
       ...release,
       `tellraw @a [{"text":"Could not place ${n}: ","color":"red"},{"text":"its chunks did not load within ${waitS} seconds. Run it again from the same spot, or use a shorter far distance.","color":"gray"}]`,
     ].join('\n');
-    howTo = `/function anamorph:${o.name}`;
+    howTo = `/function perspective:${o.name}`;
   } else {
     // 1.16-1.18: plain setblock/fill functions, split to stay under the per-run command limit
     const lines = commandLines(b, o.platform);
     const parts = Math.max(1, Math.ceil(lines.length / 30000));
     for (let p = 0; p < parts; p++) fn[`${o.name}_${p + 1}`] = lines.slice(p * 30000, (p + 1) * 30000).join('\n');
-    fn[o.name] = [...Array(parts)].map((_, p) => `function anamorph:${o.name}_${p + 1}`).concat(tp ? [tp] : []).join('\n');
-    howTo = `/gamerule ${chainRule(v)} 1000000, then /function anamorph:${o.name}`;
+    fn[o.name] = [...Array(parts)].map((_, p) => `function perspective:${o.name}_${p + 1}`).concat(tp ? [tp] : []).join('\n');
+    howTo = `/gamerule ${chainRule(v)} 1000000, then /function perspective:${o.name}`;
   }
   // always both: this one is for getting back into position
   fn[`${o.name}_view`] = `# Stand on the viewing spot facing the art.\n${tpLine(o)}`;
-  for (const d of fnDirs) for (const [k, text] of Object.entries(fn)) files[`data/anamorph/${d}/${k}.mcfunction`] = strToU8(text + '\n');
+  for (const d of fnDirs) for (const [k, text] of Object.entries(fn)) files[`data/perspective/${d}/${k}.mcfunction`] = strToU8(text + '\n');
   files['README.txt'] = strToU8(
     [
       `${desc}`,
@@ -417,8 +419,8 @@ export function exportDatapack(b: Build, o: ExportOptions): ExportFile {
       hasPlaceTemplate(v) ? `   It keeps the chunks under the art loaded until it is placed, so it also works past your render distance.` : ``,
       `4. Set FOV to ${o.fov}, FOV Effects to 0% and View Bobbing off, then press F1 to hide the hand.`,
       ``,
-      `/function anamorph:${o.name}_view puts you on the spot facing it again (run it from the spot's block).`,
-      hasPlaceTemplate(v) ? `/function anamorph:${o.name}_clear removes it (run it from the same spot).` : ``,
+      `/function perspective:${o.name}_view puts you on the spot facing it again (run it from the spot's block).`,
+      hasPlaceTemplate(v) ? `/function perspective:${o.name}_clear removes it (run it from the same spot).` : ``,
       hasPlaceTemplate(v) ? `To see all of it, set your render distance far enough.` : `Chunks around the art must be loaded: keep it within your render distance.`,
     ].join('\n'),
   );

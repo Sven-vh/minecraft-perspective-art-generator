@@ -1,5 +1,5 @@
-# Builds Anamorph on every push to main, runs the tests and publishes dist on GitHub Pages:
-# https://sven-vh.github.io/anamorph/ (the repo stays private; the site is public).
+# Builds the Perspective Art Generator on every push to main, runs the tests and publishes dist on GitHub Pages:
+# https://sven-vh.github.io/minecraft-perspective-art-generator/ (the repo stays private; the site is public).
 name: Website
 
 on:

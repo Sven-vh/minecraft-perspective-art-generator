@@ -4,6 +4,9 @@ import { gunzipSync, unzipSync, strFromU8 } from 'fflate';
 import { chunkCount, forceTiles, exportDatapack, exportLitematic, exportSchem, exportStructure, exportMcfunction, type Build } from '../src/export/formats.ts';
 import { versionById } from '../src/export/versions.ts';
 import { ANIM_DEFAULTS, planAnimation } from '../src/export/animate.ts';
+import { tpLine } from '../src/export/formats.ts';
+import { eyeOf, pastedBlock } from '../src/core/camera.ts';
+import { parseFacing } from '../src/facing.ts';
 
 // ---- tiny NBT reader ----
 type Val = number | bigint | string | Uint8Array | Int32Array | BigInt64Array | Val[] | { [k: string]: Val };
@@ -113,10 +116,10 @@ const strip = (id: string) => id.replace('minecraft:', '');
 {
   const zip = unzipSync(exportDatapack(build, opts).data);
   const mc = JSON.parse(strFromU8(zip['pack.mcmeta']));
-  const fn = strFromU8(zip['data/anamorph/function/test_art_load.mcfunction']);
-  const at = fn.match(/place template anamorph:test_art ~(-?\d*) ~(-?\d*) ~(-?\d*)/)!;
+  const fn = strFromU8(zip['data/perspective/function/test_art_load.mcfunction']);
+  const at = fn.match(/place template perspective:test_art ~(-?\d*) ~(-?\d*) ~(-?\d*)/)!;
   const off = [Number(at[1]), Number(at[2]), Number(at[3])];
-  const st = readNbt(gunzipSync(zip['data/anamorph/structure/test_art.nbt'])).value;
+  const st = readNbt(gunzipSync(zip['data/perspective/structure/test_art.nbt'])).value;
   const pal = (st.palette as Record<string, string>[]).map(e => strip(e.Name));
   const got = new Map<string, string>();
   for (const b of st.blocks as Record<string, Val>[]) {
@@ -148,16 +151,16 @@ const strip = (id: string) => id.replace('minecraft:', '');
 // loaded, so the function force-loads them, retries the placing, then releases the same areas.
 {
   const zip = unzipSync(exportDatapack(build, opts).data);
-  const fn = (n: string) => strFromU8(zip[`data/anamorph/function/${n}.mcfunction`] || new Uint8Array());
+  const fn = (n: string) => strFromU8(zip[`data/perspective/function/${n}.mcfunction`] || new Uint8Array());
   const main = fn('test_art'), load = fn('test_art_load'), built = fn('test_art_built');
   const adds = [...main.matchAll(/^execute align xyz run forceload add (.+)$/gm)].map(m => m[1]);
-  const removes = [...built.matchAll(/^execute at @e\[type=marker,tag=am_test_art,limit=1\] run forceload remove (.+)$/gm)].map(m => m[1]);
+  const removes = [...built.matchAll(/^execute at @e\[type=marker,tag=pa_test_art,limit=1\] run forceload remove (.+)$/gm)].map(m => m[1]);
   let bad = '';
   if (!adds.length || adds.join('|') !== removes.join('|')) bad += ' add/remove differ';
-  if (!/execute at @e\[type=marker,tag=am_test_art,limit=1\] store success score #ok am\.test_art run place template anamorph:test_art ~/.test(load)) bad += ' load';
-  if (!load.includes('schedule function anamorph:test_art_load 5t') || !load.includes('run function anamorph:test_art_built')) bad += ' retry';
-  if (main.indexOf('summon marker') > main.indexOf('forceload add') || !main.trim().endsWith('function anamorph:test_art_load')) bad += ' order';
-  if (!fn('test_art_clear').includes('function anamorph:test_art_clear_load') || !fn('test_art_clear_load').includes('place template anamorph:test_art_clear ')) bad += ' clear';
+  if (!/execute at @e\[type=marker,tag=pa_test_art,limit=1\] store success score #ok pa\.test_art run place template perspective:test_art ~/.test(load)) bad += ' load';
+  if (!load.includes('schedule function perspective:test_art_load 5t') || !load.includes('run function perspective:test_art_built')) bad += ' retry';
+  if (main.indexOf('summon marker') > main.indexOf('forceload add') || !main.trim().endsWith('function perspective:test_art_load')) bad += ' order';
+  if (!fn('test_art_clear').includes('function perspective:test_art_clear_load') || !fn('test_art_clear_load').includes('place template perspective:test_art_clear ')) bad += ' clear';
   if (!fn('test_art_failed').includes('forceload remove')) bad += ' failed';
   console.log(`${bad ? 'FAIL' : 'ok  '} Datapack chunk loading: ${adds.length} forceload area(s), retried every 5 ticks${bad}`);
   if (bad) failed++;
@@ -196,8 +199,8 @@ const strip = (id: string) => id.replace('minecraft:', '');
     const o = { ...opts, tp: { move, turn } };
     const mcf = strFromU8(exportMcfunction(build, o).data).split('\n');
     const zip = unzipSync(exportDatapack(build, o).data);
-    const main = strFromU8(zip['data/anamorph/function/test_art.mcfunction']).split('\n');
-    const view = strFromU8(zip['data/anamorph/function/test_art_view.mcfunction']);
+    const main = strFromU8(zip['data/perspective/function/test_art.mcfunction']).split('\n');
+    const view = strFromU8(zip['data/perspective/function/test_art_view.mcfunction']);
     const tps = (ls: string[]) => ls.filter(l => /(^| run )tp @s/.test(l));
     for (const [what, ls] of [['mcfunction', mcf], ['datapack', main]] as const) {
       const got = tps(ls);
@@ -215,7 +218,7 @@ const strip = (id: string) => id.replace('minecraft:', '');
   let bad = '';
   try {
     const zip = unzipSync(exportDatapack(big, opts).data);
-    const st = readNbt(gunzipSync(zip['data/anamorph/structure/test_art.nbt'])).value;
+    const st = readNbt(gunzipSync(zip['data/perspective/structure/test_art.nbt'])).value;
     if ((st.blocks as unknown[]).length !== 4) bad += ' datapack blocks';
     const mcf = strFromU8(exportMcfunction(big, opts).data);
     if (!mcf.includes('setblock ~2400 ~300 ~-2600 minecraft:red_wool')) bad += ' mcfunction';
@@ -232,17 +235,17 @@ const strip = (id: string) => id.replace('minecraft:', '');
   const view = { yaw: 12.5, pitch: -25, fov: 70, size: 0.7, offsetX: 0, offsetY: 0, eye: 'stand' as const };
   const anim = { ...ANIM_DEFAULTS, on: true };
   const zip = unzipSync(exportDatapack(build, { ...opts, view, anim }).data);
-  const fn = (n: string) => strFromU8(zip[`data/anamorph/function/${n}.mcfunction`] || new Uint8Array());
+  const fn = (n: string) => strFromU8(zip[`data/perspective/function/${n}.mcfunction`] || new Uint8Array());
   const main = fn('test_art_start'), spawn = fn('test_art_spawn'), go = fn('test_art_go'), done = fn('test_art_done');
   const summons = spawn.split('\n').filter(l => l.startsWith('summon block_display'));
   const merges = go.split('\n').filter(l => l.includes('data merge'));
-  const sched = go.match(/schedule function anamorph:test_art_done (\d+)t/);
+  const sched = go.match(/schedule function perspective:test_art_done (\d+)t/);
   const plan = planAnimation(build.pos, build.count, view, anim);
   let bad = '';
   if (summons.length !== build.count) bad += ` ${summons.length} summons`;
-  if (!main.includes('schedule function anamorph:test_art_go 2t') || !main.includes('function anamorph:test_art_spawn')) bad += ' main';
-  if (!done.includes('place template anamorph:test_art') || !done.includes('kill @e[type=block_display,tag=am_test_art]') || !done.includes('forceload remove')) bad += ' done';
-  if (!fn('test_art_load').includes('place template anamorph:test_art_clear ') || !fn('test_art_load').includes('run function anamorph:test_art_start')) bad += ' load';
+  if (!main.includes('schedule function perspective:test_art_go 2t') || !main.includes('function perspective:test_art_spawn')) bad += ' main';
+  if (!done.includes('place template perspective:test_art') || !done.includes('kill @e[type=block_display,tag=pa_test_art]') || !done.includes('forceload remove')) bad += ' done';
+  if (!fn('test_art_load').includes('place template perspective:test_art_clear ') || !fn('test_art_load').includes('run function perspective:test_art_start')) bad += ' load';
   if (!sched || +sched[1] !== plan.total + 2) bad += ' done-delay';
   if (merges.length !== new Set(plan.delay).size) bad += ' groups';
   for (const l of summons) {
@@ -271,6 +274,25 @@ const strip = (id: string) => id.replace('minecraft:', '');
   }
   if (!bad) console.log(`ok   Animated datapack: ${summons.length} displays, ${merges.length} groups, done after ${sched?.[1]} ticks, unfold stays on the sight lines (max ${worst.toExponential(1)})`);
   else { failed++; console.log(`FAIL Animated datapack:${bad}`); }
+}
+
+// F3+C at an off-centre spot: by default the spot is the middle of that block; without rounding, the exact position.
+{
+  let bad = '';
+  const f = parseFacing('/execute in minecraft:overworld run tp @s -1378.07 120.00 2491.93 136.88 -1.65');
+  if (!f?.pos || f.pos.join(' ') !== '-1378.07 120 2491.93') bad += ` parse ${JSON.stringify(f)}`;
+  const view = { yaw: 136.88, pitch: -1.65, fov: 70, size: 0.7, offsetX: 0, offsetY: 0, eye: 'stand' as const, at: f?.pos ?? [] };
+  const line = (snap: boolean) => tpLine({ yaw: view.yaw, pitch: view.pitch, view: { ...view, snap } });
+  if (line(true) !== 'execute align xyz run tp @s ~0.5 ~ ~0.5 136.88 -1.65') bad += ` rounded: ${line(true)}`;
+  if (line(false) !== 'execute align xyz run tp @s ~0.93 ~ ~0.93 136.88 -1.65') bad += ` exact: ${line(false)}`;
+  if (pastedBlock(view)?.join(' ') !== '-1379 120 2491') bad += ` block ${pastedBlock(view)}`;
+  const e = eyeOf({ ...view, snap: false });
+  if ([0.93, 1.62, 0.93].some((v, i) => Math.abs(e[i] - v) > 1e-9)) bad += ` eye ${e}`;
+  const zip = unzipSync(exportDatapack(build, { ...opts, view: { ...view, snap: false } }).data);
+  const fnFile = Object.keys(zip).find(k => /\/function\/test_art_view\.mcfunction$/.test(k))!;
+  if (!strFromU8(zip[fnFile]).includes('execute align xyz run tp @s ~0.93 ~ ~0.93 12.5 -25')) bad += ' _view function';
+  console.log(`${bad ? 'FAIL' : 'ok  '} F3+C off-centre spot: rounded to the middle of block -1379 120 2491, or exactly ~0.93 ~ ~0.93${bad}`);
+  if (bad) failed++;
 }
 
 process.exitCode = failed ? 1 : 0;

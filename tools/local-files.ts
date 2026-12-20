@@ -8,7 +8,7 @@
 //   POST /api/save?dir=...&name=...       body = the file: { path, dir, replaced }
 //
 // Only the app's own page may call it: the Host must be this computer (no DNS rebinding), and every call needs the
-// x-anamorph header, which another website cannot send without a CORS preflight this server never approves.
+// x-perspective-art header, which another website cannot send without a CORS preflight this server never approves.
 import { spawn } from 'node:child_process';
 import { existsSync, statSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
@@ -35,7 +35,7 @@ function fromApp(req: Req): boolean {
   let host = '';
   try { host = new URL(`http://${req.headers.host}`).hostname; } catch { return false; }
   if (!LOCAL_HOSTS.has(host)) return false;
-  if (req.headers['x-anamorph'] !== '1') return false;
+  if (req.headers['x-perspective-art'] !== '1') return false;
   const origin = req.headers.origin;
   return !origin || origin === `http://${req.headers.host}`;
 }
@@ -82,7 +82,7 @@ function pickFolder(script: string, start: string): Promise<{ path?: string; can
   return new Promise(done => {
     const ps = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'Bypass', '-File', script], {
       windowsHide: true,
-      env: { ...process.env, ANAMORPH_START: start, ANAMORPH_TITLE: 'Choose where Anamorph saves its files' },
+      env: { ...process.env, PERSPECTIVE_ART_START: start, PERSPECTIVE_ART_TITLE: 'Choose where Perspective Art Generator saves its files' },
     });
     let out = '', err = '';
     ps.stdout.setEncoding('utf8').on('data', d => (out += d));
@@ -101,7 +101,7 @@ export function localFiles(): Plugin {
   const handle = async (req: Req, res: Res, next: () => void) => {
     const url = new URL(req.url || '/', 'http://local');
     if (!url.pathname.startsWith('/api/')) return next();
-    if (!fromApp(req)) return send(res, 403, { error: 'Only the Anamorph page on this computer may use this.' });
+    if (!fromApp(req)) return send(res, 403, { error: 'Only the Perspective Art Generator page on this computer may use this.' });
     try {
       if (req.method === 'GET' && url.pathname === '/api/local') {
         return send(res, 200, { platform: process.platform, canPick: process.platform === 'win32', minecraft: minecraftDir() });
@@ -125,7 +125,7 @@ export function localFiles(): Plugin {
         const dir = folderPath(url.searchParams.get('dir'));
         if (!dir.path) return send(res, 400, dir);
         const name = url.searchParams.get('name') || '';
-        if (!FILE.test(name) || name.startsWith('.')) return send(res, 400, { error: 'Not a file name Anamorph saves.' });
+        if (!FILE.test(name) || name.startsWith('.')) return send(res, 400, { error: 'Not a file name this app saves.' });
         const data = await readBody(req, MAX_BYTES);
         const file = join(dir.path, name);
         const replaced = existsSync(file);
@@ -138,7 +138,7 @@ export function localFiles(): Plugin {
     }
   };
   return {
-    name: 'anamorph-local-files',
+    name: 'perspective-art-local-files',
     configResolved(c) { root = c.root; },
     configureServer(server) { server.middlewares.use((req, res, next) => void handle(req, res, next)); },
     configurePreviewServer(server) { server.middlewares.use((req, res, next) => void handle(req, res, next)); },

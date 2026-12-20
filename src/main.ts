@@ -20,13 +20,14 @@ import { ANIM_DEFAULTS, ANIM_ORDERS, ANIM_STYLES, animSupported, distanceLabel, 
 import { copyText, saveFile } from './download.ts';
 import { checkFolder, localInfo, pickFolder, saveToFolder, shortPath, type LocalInfo } from './folder.ts';
 import { parseFacing } from './facing.ts';
+import { pastedBlock, pastedFeet } from './core/camera.ts';
 import { loadTextures, type TexturePack } from './textures.ts';
 import { SITE } from './config.ts';
 import { canRecord, recordReveal } from './record.ts';
 
 // ---------- state ----------
-const STORE = 'anamorph.settings.v1';
-const STORE_IMG = 'anamorph.upload.v1';
+const STORE = 'perspective-art.settings.v1';
+const STORE_IMG = 'perspective-art.upload.v1';
 function parseStored(v: string | null): unknown {
   try { return JSON.parse(v || 'null'); } catch { return null; }
 }
@@ -499,7 +500,22 @@ const compass = (yaw: number) => {
 const mode = () => s.layout.mode;
 const sky = () => !['floor', 'room'].includes(mode());
 
-// ---------- direction from Minecraft (F3+C) ----------
+// ---------- direction and spot from Minecraft (F3+C) ----------
+const xyz = (v: readonly number[]) => v.map(n => +n.toFixed(2)).join(' ');
+/** Where the viewer stands, in words, once a position was pasted. */
+function spotText(): string {
+  const feet = pastedFeet(s.view), blk = pastedBlock(s.view);
+  if (!feet || !blk) return 'When you paste F3+C, the art is made for the middle of the block you stood in. Switch this off to make it for exactly where you stood.';
+  return s.view.snap
+    ? `Spot: the middle of block ${blk.join(' ')}, the block you pressed F3+C in (you stood at ${xyz(feet)}).`
+    : `Spot: exactly ${xyz(feet)}, where you pressed F3+C. No need to stand in the middle of a block.`;
+}
+/** The spot in world coordinates, for an absolute /tp: null until F3+C was pasted. */
+function spotInWorld(): number[] | null {
+  const feet = pastedFeet(s.view), blk = pastedBlock(s.view);
+  if (!feet || !blk) return null;
+  return s.view.snap ? [blk[0] + 0.5, blk[1], blk[2] + 0.5] : feet;
+}
 const F3_HINT = 'In Minecraft, stand where the viewer should stand, look where they should look and press F3+C. Paste it here, or press Ctrl+V anywhere on the page.';
 /** Sets yaw and pitch from pasted text. `strict`: only a tp command or the F3 "Facing" line counts. */
 function applyFacing(text: string, strict: boolean): boolean {
@@ -509,9 +525,13 @@ function applyFacing(text: string, strict: boolean): boolean {
     if (hint && !strict) hint.textContent = text.trim() ? 'No direction found. Paste the whole line that F3+C copies.' : F3_HINT;
     return false;
   }
-  change(() => { s.view.yaw = f.yaw; s.view.pitch = f.pitch; });
+  change(() => {
+    s.view.yaw = f.yaw; s.view.pitch = f.pitch;
+    if (f.pos) s.view.at = f.pos.map(n => Math.round(n * 100) / 100);
+  });
   const look = f.pitch < 0 ? `${-f.pitch}° up` : f.pitch > 0 ? `${f.pitch}° down` : 'level';
   let msg = `Facing ${f.yaw}° (${compass(f.yaw)}), looking ${look}.`;
+  if (f.pos) msg += ' ' + spotText();
   if (!sky() && f.pitch < 10) msg += ' Floor and room layouts need you to look down: pick another layout or look down before F3+C.';
   if (hint) hint.textContent = msg;
   return true;
@@ -577,12 +597,18 @@ function buildSide() {
     // paste a facing straight from Minecraft (F3+C)
     const f3 = document.createElement('div');
     f3.className = 'ctl ctl-text';
-    f3.innerHTML = `<label for="f3c">Copy the direction from Minecraft</label>
+    f3.innerHTML = `<label for="f3c">Copy your spot and direction from Minecraft</label>
       <input type="text" id="f3c" placeholder="Paste F3+C here: /execute in … tp @s x y z yaw pitch" spellcheck="false" autocomplete="off">
       <p class="hint" id="f3c-hint">${esc(F3_HINT)}</p>`;
     body.appendChild(f3);
     const f3in = f3.querySelector('input')!;
     f3in.addEventListener('input', () => applyFacing(f3in.value, false));
+    add(body, { k: 'toggle', path: 'view.snap', label: 'Round to the nearest block' });
+    const snapHint = document.createElement('p');
+    snapHint.className = 'hint';
+    snapHint.style.margin = '-6px 0 0';
+    body.appendChild(snapHint);
+    extraRefresh.push(() => { snapHint.textContent = spotText(); });
     extraRefresh.push(() => {
       // forget the pasted line once the direction is changed some other way (slider, undo, preset)
       const f = parseFacing(f3in.value);
@@ -805,7 +831,7 @@ function exportOpts(): ExportOptions {
     pitch: s.view.pitch,
     fov: s.view.fov,
     platform: s.cleanup.platform,
-    author: 'Anamorph',
+    author: 'Perspective Art Generator',
     view: s.view,
     anim,
     tp: { ...tpOpts },
@@ -813,8 +839,8 @@ function exportOpts(): ExportOptions {
 }
 
 // export-only preferences, kept apart from the undoable settings
-const FOLDER_STORE = 'anamorph.folder.v1';
-const ANIM_STORE = 'anamorph.anim.v1';
+const FOLDER_STORE = 'perspective-art.folder.v1';
+const ANIM_STORE = 'perspective-art.anim.v1';
 let local: LocalInfo | null = null;
 const folder = { on: false, dir: '' };
 {
@@ -835,7 +861,7 @@ const anim: AnimSettings = structuredClone(ANIM_DEFAULTS);
 }
 const saveAnimPref = () => store.set(ANIM_STORE, JSON.stringify(anim));
 // what the datapack and .mcfunction do with you after building
-const TP_STORE = 'anamorph.tp.v1';
+const TP_STORE = 'perspective-art.tp.v1';
 const tpOpts: TpOptions = { move: true, turn: true };
 {
   const f = parseStored(store.get(TP_STORE)) as Partial<TpOptions> | null;
@@ -860,6 +886,8 @@ function renderExport() {
   const verb = toFolder ? 'Save' : 'Download';
   const animated = anim.on && animSupported(v) && hasPlaceTemplate(v);
   const then = afterBuild(tpOpts);
+  const blk = pastedBlock(s.view), spot = spotInWorld();
+  const tpBack = spot ? `/tp @s ${xyz(spot)} ${o.yaw} ${o.pitch}` : tp;
   // Minecraft limits: the world is y -64..319, and you see at most 32 chunks (12 by default)
   const lo = -64 - result.min[1], hi = 319 - result.max[1];
   const tall = result.max[1] - result.min[1] + 1;
@@ -889,6 +917,7 @@ function renderExport() {
       <label>Mark the spot<select id="ex-plat">${[['gold_block', 'Gold block'], ['sea_lantern', 'Sea lantern'], ['polished_andesite', 'Polished andesite'], ['glass', 'Glass'], ['barrier', 'Barrier (invisible)'], ['', 'Nothing']].map(([id, l]) => `<option value="${id}"${id === o.platform ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
     </div>
     <p class="hint" style="margin:-6px 0 0">${result.count.toLocaleString()} blocks, ${size} blocks large. Every format is lined up so that <b>the block you stand in becomes the viewing spot</b>.</p>
+    ${blk ? `<p class="ex-note">Build it from where you pressed F3+C: <b>stand in block ${blk.join(' ')}</b> when you run the datapack or paste it.${s.view.snap ? '' : ` The art lines up from exactly ${xyz(pastedFeet(s.view)!)}, and the /tp below takes you there.`}</p>` : ''}
     ${result.ground < 0 && result.ground > -1e8 ? `<p class="ex-note"><b>Stand ${-result.ground} block${result.ground === -1 ? '' : 's'} above flat ground</b> (on a pillar, or flying in creative or spectator) when you place it: the art expects the ground that far below your feet${s.layout.mode === 'floor' || s.layout.mode === 'room' ? ' and lays its floor into it' : ''}. Change this under Layout${s.layout.mode === 'floor' || s.layout.mode === 'room' ? ' (Floor level)' : ' or Clean-up (Ground)'}.</p>` : ''}
     ${result.ground < -1e8 && result.min[1] < -1 ? `<p class="ex-note">The art reaches <b>${-result.min[1]} blocks below your feet</b>. Place it where that space is open (high up, at a cliff edge, over a valley or the sea), or the terrain hides that part.</p>` : ''}
     ${hi < lo
@@ -907,8 +936,8 @@ function renderExport() {
           <li>Put the .zip in your world's <b>datapacks</b> folder and run <code>/reload</code>.</li>
           <li>Stand on the spot (creative or spectator), then run:</li>
         </ol>
-        ${cmd(`/function anamorph:${o.name}`)}
-        ${hasPlaceTemplate(v) ? `<p>Undo from the same spot: <code>/function anamorph:${esc(o.name)}_clear</code></p>` : ''}
+        ${cmd(`/function perspective:${o.name}`)}
+        ${hasPlaceTemplate(v) ? `<p>Undo from the same spot: <code>/function perspective:${esc(o.name)}_clear</code></p>` : ''}
         <button type="button" class="primary" data-x="datapack">${verb} datapack</button>
       </section>
       <section class="fmt">
@@ -952,9 +981,9 @@ function renderExport() {
     </div>
     <div class="tips">
       <h3>Then look from the spot</h3>
-      ${cmd(tp)}
+      ${cmd(tpBack)}
       <ul>
-        <li>This puts you in the middle of your block, facing the art (yaw ${o.yaw}, pitch ${o.pitch}).</li>
+        <li>${spot ? `This puts you on your spot from F3+C, ${s.view.snap ? `the middle of block ${blk!.join(' ')}` : `exactly ${xyz(spot)}`}, from anywhere in that world,` : 'This puts you in the middle of your block,'} facing the art (yaw ${o.yaw}, pitch ${o.pitch}).</li>
         <li>Options: <b>FOV ${o.fov}</b>, FOV Effects 0%, View Bobbing off. Press <b>F1</b> to hide the hand.</li>
         <li>Stand${s.view.eye === 'sneak' ? ' and sneak' : ', do not sneak'}: the picture is lined up for a ${s.view.eye === 'sneak' ? 'sneaking' : 'standing'} eye height. Spectator mode is the easiest.</li>
         <li>Keep the art within your render distance, so all of it is loaded.</li>
@@ -1233,16 +1262,13 @@ window.addEventListener('keydown', e => {
   else if (e.key === 'r' || e.key === 'R') viewer.reveal();
 });
 
-const aboutDlg = $<HTMLDialogElement>('about');
-aboutDlg.addEventListener('click', e => { if (e.target === aboutDlg) aboutDlg.close(); });
 function addFooter() {
   const side = $('side');
   const f = document.createElement('footer');
   f.className = 'side-foot';
-  f.innerHTML = `<p>Made by <a href="${SITE.authorUrl}" target="_blank" rel="noopener">${SITE.author}</a> · <button type="button" class="link-btn" id="about-open">About</button> · <a href="privacy.html" target="_blank">Privacy</a> · <a href="mailto:${SITE.contact}">Contact</a></p>
+  f.innerHTML = `<p>Made by <a href="${SITE.authorUrl}" target="_blank" rel="noopener">${SITE.author}</a></p>
     <p class="disclaimer">NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT.</p>`;
   side.appendChild(f);
-  f.querySelector('#about-open')!.addEventListener('click', () => aboutDlg.showModal());
 }
 
 // phones: the comparison card goes below the stage
@@ -1271,7 +1297,7 @@ async function start() {
 start();
 
 // for the headless test script
-(window as unknown as { anamorph: unknown }).anamorph = {
+(window as unknown as { perspectiveArt: unknown }).perspectiveArt = {
   get result() { return result; },
   get settings() { return s; },
   set(mutate: (s: Settings) => void) { change(() => mutate(s)); },

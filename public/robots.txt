@@ -1,3 +1,3 @@
 User-agent: *
 Allow: /
-Sitemap: https://sven-vh.github.io/anamorph/sitemap.xml
+Sitemap: https://sven-vh.github.io/minecraft-perspective-art-generator/sitemap.xml

@@ -1,5 +1,5 @@
-# Opens the Windows folder window for Anamorph's "Save to a folder" and prints the chosen folder (nothing when cancelled).
-# Started by tools/local-files.ts. Input: ANAMORPH_START (folder to open in), ANAMORPH_TITLE.
+# Opens the Windows folder window for Perspective Art Generator's "Save to a folder" and prints the chosen folder (nothing when cancelled).
+# Started by tools/local-files.ts. Input: PERSPECTIVE_ART_START (folder to open in), PERSPECTIVE_ART_TITLE.
 # Uses the modern Explorer-style window (address bar, Quick access), which can also open AppData\Roaming\.minecraft.
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
@@ -8,7 +8,7 @@ Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
 
-public static class AnamorphFolderPicker {
+public static class PerspectiveArtFolderPicker {
   [ComImport, Guid("DC1C5A9C-E88A-4dde-A5A1-60F82A20AEF7")] class FileOpenDialog {}
 
   [ComImport, Guid("42f85136-db7e-439c-85f1-e4075d135fc8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
@@ -78,7 +78,7 @@ $owner.Show()
 $owner.Show() # a hidden start (windowsHide) swallows the first Show
 $owner.Activate()
 try {
-  $path = [AnamorphFolderPicker]::Pick($env:ANAMORPH_TITLE, $env:ANAMORPH_START, $owner.Handle)
+  $path = [PerspectiveArtFolderPicker]::Pick($env:PERSPECTIVE_ART_TITLE, $env:PERSPECTIVE_ART_START, $owner.Handle)
 } finally {
   $owner.Close()
 }

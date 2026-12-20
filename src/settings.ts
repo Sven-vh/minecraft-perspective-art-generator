@@ -28,6 +28,8 @@ export interface Settings {
     offsetX: number; // image centre offset, in screen heights
     offsetY: number;
     eye: 'stand' | 'sneak';
+    at: number[]; // feet position pasted from Minecraft (F3+C), [] when there is none
+    snap: boolean; // round that position to the nearest block: stand in the middle of the block
   };
   layout: {
     mode: LayoutMode;
@@ -78,7 +80,7 @@ export const DEFAULTS: Settings = {
     sample: 'balloon', text: 'HELLO', textColor: '#ffd23f', textOutline: '#1b1b1f', bg: 'alpha', keyColor: '#ffffff',
     keyTolerance: 12, alphaCut: 0.5, brightness: 0, contrast: 0, saturation: 0, pano: false, exposure: 0, tonemap: 'filmic',
   },
-  view: { yaw: 0, pitch: -25, fov: 70, size: 0.7, offsetX: 0, offsetY: 0, eye: 'stand' },
+  view: { yaw: 0, pitch: -25, fov: 70, size: 0.7, offsetX: 0, offsetY: 0, eye: 'stand', at: [], snap: true },
   layout: {
     mode: 'shards', near: 14, far: 96, bias: 0.15, seed: 7, pieces: 26, shape: 'voronoi', tilt: 0.35, levels: 5,
     noiseScale: 2.5, invert: false, detail: 0.5, extrude: 0, floorY: -1, roomWidth: 24, roomDepth: 28, ceiling: 14, alignWalls: true,
