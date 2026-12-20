@@ -1,8 +1,8 @@
 {
-  "name": "anamorph",
+  "name": "minecraft-perspective-art-generator",
   "private": true,
   "version": "1.0.0",
-  "description": "Turn a picture into perspective (anamorphic) voxel art that only lines up from one spot, and export it to Minecraft.",
+  "description": "Turn a picture into perspective voxel art that only lines up from one spot, and export it to Minecraft.",
   "type": "module",
   "scripts": {
     "dev": "vite",

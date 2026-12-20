@@ -1,5 +1,5 @@
 // Keeps the uploaded picture file between visits (IndexedDB holds big files, localStorage does not).
-const DB = 'anamorph', STORE = 'files';
+const DB = 'perspective-art', STORE = 'files';
 
 function open(): Promise<IDBDatabase> {
   return new Promise((res, rej) => {

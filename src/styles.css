@@ -39,11 +39,13 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round
 
 /* header */
 .top { grid-area: top; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 0 16px; border-bottom: 1px solid var(--line); background: var(--panel); }
-.brand { display: flex; align-items: center; gap: 10px; }
+.brand { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .logo { width: 28px; height: 28px; stroke: none; color: var(--ink); flex: none; }
-.brand h1 { margin: 0; font: 700 21px/1 var(--display); letter-spacing: -0.02em; }
+.brand h1 { margin: 0; font: 700 21px/1.05 var(--display); letter-spacing: -0.02em; }
 .tagline { margin: 0; color: var(--muted); font-size: 13px; white-space: nowrap; }
-.top-actions { display: flex; gap: 6px; align-items: center; }
+.top-actions { display: flex; gap: 6px; align-items: center; flex: none; }
+.top-actions > * { flex: none; }
+@media (max-width: 480px) { .brand h1 { display: none; } }
 
 .primary { background: var(--accent); color: var(--accent-ink); border: 0; border-radius: 999px; padding: 0 18px; height: 40px; font-weight: 600; cursor: pointer; white-space: nowrap; }
 .primary:hover { filter: brightness(1.06); }
@@ -53,6 +55,8 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round
 .icon-btn { width: 40px; height: 40px; display: inline-grid; place-items: center; border: 1px solid transparent; background: transparent; border-radius: 999px; cursor: pointer; flex: none; }
 .icon-btn:hover { background: var(--panel-2); border-color: var(--line); }
 .icon-btn svg { width: 20px; height: 20px; }
+.gh-link { color: var(--ink); }
+.gh-link svg { fill: currentColor; stroke: none; }
 .icon-btn:disabled { opacity: 0.35; cursor: default; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
@@ -296,13 +300,7 @@ button[data-busy] { cursor: progress; }
 }
 
 /* ---------- dialogs, footer ---------- */
-.link-btn { background: none; border: 0; padding: 0; color: inherit; font: inherit; text-decoration: underline; cursor: pointer; }
-dialog.small-dlg { width: min(520px, calc(100vw - 24px)); }
-.small-dlg .dlg-body { gap: 12px; }
-.small-dlg .dlg-body p { margin: 0; }
 .fmt button:disabled { opacity: 0.45; cursor: not-allowed; }
-.about h3 { margin: 6px 0 0; font: 600 16px var(--display); }
-.about ol { margin: 0; padding-left: 20px; display: grid; gap: 4px; }
 .disclaimer { margin: 0; font-size: 11px; letter-spacing: 0.02em; color: var(--muted); }
 .side-foot { margin: 20px 16px 0; padding-top: 14px; border-top: 1px solid var(--line); display: grid; gap: 8px; font-size: 13px; color: var(--muted); }
 .side-foot p { margin: 0; }

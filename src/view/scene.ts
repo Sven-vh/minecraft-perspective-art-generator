@@ -1,7 +1,7 @@
 ﻿// The 3D preview: blocks, the viewing spot, and camera modes (orbit, the spot itself, free fly).
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { makeCamera, pointAt, SCREEN_ASPECT, type Cam, type ViewInput } from '../core/camera.ts';
+import { feetInBlock, makeCamera, pointAt, SCREEN_ASPECT, type Cam, type ViewInput } from '../core/camera.ts';
 
 export type CamMode = 'orbit' | 'spot' | 'fly';
 
@@ -300,12 +300,13 @@ export class Viewer {
     const accent = new THREE.Color('#ff4f1f');
     this.spot.clear();
     // the player (0.6 x 1.8 x 0.6) standing on the spot
+    const [fx, fy, fz] = feetInBlock(view);
     const body = new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.BoxGeometry(0.6, 1.8, 0.6)), new THREE.LineBasicMaterial({ color: accent }));
-    body.position.set(0.5, 0.9, 0.5);
+    body.position.set(fx, fy + 0.9, fz);
     const eye = new THREE.Mesh(new THREE.SphereGeometry(0.16, 16, 12), new THREE.MeshBasicMaterial({ color: accent }));
     eye.position.set(...c.E);
     const spotRing = new THREE.Mesh(new THREE.RingGeometry(0.55, 0.85, 32).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: accent, side: THREE.DoubleSide }));
-    spotRing.position.set(0.5, 0.02, 0.5);
+    spotRing.position.set(fx, fy + 0.02, fz);
     this.spot.add(body, eye, spotRing);
     // frustum: eye to the corners of the picture at the far distance
     const corners = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([a, b]) =>
