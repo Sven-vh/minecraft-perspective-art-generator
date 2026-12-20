@@ -4,21 +4,22 @@
 // so planes (Billboard, Room) and brightness depths (Relief) continue across the seams, and Wave uses noise over
 // the directions. Piece layouts get a cut along the cube's edges.
 
-import { EYE_HEIGHT, type Cam, type V3 } from './camera.ts';
+import { EYE_HEIGHT, feetInBlock, type Cam, type V3 } from './camera.ts';
 import { FACE_SHADE } from '../color.ts';
 import { generate, type GenRequest, type GenResult, type Progress } from './generate.ts';
 
 const DEG = Math.PI / 180;
 export const FACE_NAMES = ['front', 'right', 'back', 'left', 'up', 'down'];
 
-/** The six face cameras: front (the middle of the panorama, at the view's yaw), right, back, left, up, down. */
-export function faceCams(yawDeg: number, eye: 'stand' | 'sneak'): Cam[] {
+/** The six face cameras: front (the middle of the panorama, at the view's yaw), right, back, left, up, down.
+ *  `feet`: where the feet stand inside their block (see feetInBlock). */
+export function faceCams(yawDeg: number, eye: 'stand' | 'sneak', feet: readonly number[] = [0.5, 0, 0.5]): Cam[] {
   const y = yawDeg * DEG;
   const fwd: V3 = [-Math.sin(y), 0, Math.cos(y)];
   const right: V3 = [-Math.cos(y), 0, -Math.sin(y)];
   const up: V3 = [0, 1, 0];
   const neg = (v: V3): V3 => [-v[0], -v[1], -v[2]];
-  const E: V3 = [0.5, EYE_HEIGHT[eye], 0.5];
+  const E: V3 = [feet[0], feet[1] + EYE_HEIGHT[eye], feet[2]];
   // 90° each way: the picture plane one unit ahead runs from -1 to 1
   const cam = (f: V3, r: V3, u: V3): Cam => ({ E, f, r, u, t: 1, Ht: 2, Wt: 2, cx0: 0, cy0: 0 });
   return [
@@ -92,7 +93,7 @@ export function generatePano(req: GenRequest, progress: Progress = () => {}): Ge
   const t0 = performance.now();
   const s = req.settings;
   const yaw = s.view.yaw;
-  const cams = faceCams(yaw, s.view.eye);
+  const cams = faceCams(yaw, s.view.eye, feetInBlock(s.view));
   const S = Math.max(64, Math.min(1024, Math.round(req.img.w / 4)));
   // a face edge is not the picture's edge: nothing to trim there
   const fs = JSON.parse(JSON.stringify(s)) as typeof s;

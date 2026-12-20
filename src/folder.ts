@@ -1,7 +1,7 @@
 // "Save to a folder": exports go straight into a folder on this computer through the local server
 // (tools/local-files.ts). Only available when the app runs from the project (run.bat, npm start, npm run dev).
 
-const H = { 'x-anamorph': '1' };
+const H = { 'x-perspective-art': '1' };
 
 export interface LocalInfo {
   platform: string;
@@ -15,7 +15,7 @@ async function call<T>(url: string, init: RequestInit = {}): Promise<T & { error
     if (!(r.headers.get('content-type') || '').includes('application/json')) return { error: 'The local server is not running.' } as T & { error?: string };
     return await r.json();
   } catch {
-    return { error: 'The local server is not running. Start Anamorph with run.bat.' } as T & { error?: string };
+    return { error: 'The local server is not running. Start it with run.bat.' } as T & { error?: string };
   }
 }
 

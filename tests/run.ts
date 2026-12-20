@@ -22,16 +22,33 @@ for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
 }
 
 let failed = 0;
+const centred = new Map<string, Int32Array>();
 for (const preset of PRESETS) {
   const s: Settings = clone(DEFAULTS);
   preset.apply(s.layout, s.view);
   const r = generate({ id: 1, img: { data, w: W, h: H }, settings: s, blocks });
+  centred.set(preset.key, r.pos.slice(0, r.count * 3));
   const st = r.stats;
   const ok = !r.error && r.count > 0 && st.coverage > 0.97 && st.deltaE < 20;
   if (!ok) failed++;
   console.log(
     `${ok ? 'ok  ' : 'FAIL'} ${preset.key.padEnd(7)} blocks ${String(r.count).padStart(6)}  coverage ${(st.coverage * 100).toFixed(1)}%  dE ${st.deltaE.toFixed(1)}  spill ${(st.spill * 100).toFixed(1)}%  grid ${st.gridW}x${st.gridH}  size ${r.max.map((v, i) => v - r.min[i] + 1).join('x')}  ${st.ms.toFixed(0)} ms${r.error ? '  ' + r.error : ''}`,
   );
+}
+
+// F3+C pasted at an off-centre spot and not rounded to the block: the art is made for that exact eye, so it must
+// still cover the picture from there, and differ from the build for the middle of the block.
+for (const preset of PRESETS) {
+  const s: Settings = clone(DEFAULTS);
+  preset.apply(s.layout, s.view);
+  s.view.at = [-1378.07, 120, 2491.93];
+  s.view.snap = false;
+  const r = generate({ id: 1, img: { data, w: W, h: H }, settings: s, blocks });
+  const c = centred.get(preset.key)!;
+  const moved = c.length !== r.count * 3 || c.some((v, i) => v !== r.pos[i]);
+  const ok = !r.error && r.count > 0 && r.stats.coverage > 0.97 && r.stats.deltaE < 20 && moved;
+  if (!ok) failed++;
+  console.log(`${ok ? 'ok  ' : 'FAIL'} ${preset.key.padEnd(7)} exact spot 0.93 0 0.93  coverage ${(r.stats.coverage * 100).toFixed(1)}%  dE ${r.stats.deltaE.toFixed(1)}${moved ? '' : '  SAME AS THE MIDDLE'}`);
 }
 
 // Determinism: the same seed gives the same build.

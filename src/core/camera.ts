@@ -1,6 +1,6 @@
 // The viewpoint camera, in Minecraft conventions.
-// World axes: +X east, +Y up, +Z south. The viewer's feet are in block (0,0,0),
-// standing at the centre of that block: feet (0.5, 0, 0.5).
+// World axes: +X east, +Y up, +Z south. The viewer's feet are in block (0,0,0): in its middle, feet (0.5, 0, 0.5),
+// unless the spot pasted from Minecraft (F3+C) is used exactly (see feetInBlock).
 // Yaw 0 looks south (+Z), 90 west (-X), -90 east (+X), 180 north (-Z). Negative pitch looks up.
 
 export type V3 = [number, number, number];
@@ -18,6 +18,32 @@ export interface ViewInput {
   offsetX: number;
   offsetY: number;
   eye: 'stand' | 'sneak';
+  at?: number[]; // feet position in the world, pasted from Minecraft (F3+C); empty when there is none
+  snap?: boolean; // round that position to the nearest block (its middle), default true
+}
+
+/** The feet position pasted from Minecraft, if there is one. */
+export const pastedFeet = (v: Pick<ViewInput, 'at'>): V3 | null =>
+  v.at && v.at.length === 3 && v.at.every(Number.isFinite) ? [v.at[0], v.at[1], v.at[2]] : null;
+
+/** The block the pasted feet are in (world coordinates), or null. */
+export const pastedBlock = (v: Pick<ViewInput, 'at'>): V3 | null => {
+  const p = pastedFeet(v);
+  return p ? [Math.floor(p[0]), Math.floor(p[1]), Math.floor(p[2])] : null;
+};
+
+/** Where the feet stand inside their block, 0..1 each way: the middle on its floor, or exactly the pasted spot
+ *  when it is not rounded to the nearest block. */
+export function feetInBlock(v: Pick<ViewInput, 'at' | 'snap'>): V3 {
+  const p = pastedFeet(v);
+  if (!p || v.snap !== false) return [0.5, 0, 0.5];
+  return p.map(n => Math.round((n - Math.floor(n)) * 100) / 100) as V3;
+}
+
+/** The eye, relative to the feet block's corner. */
+export function eyeOf(v: Pick<ViewInput, 'at' | 'snap' | 'eye'>): V3 {
+  const f = feetInBlock(v);
+  return [f[0], f[1] + EYE_HEIGHT[v.eye], f[2]];
 }
 
 export interface Cam {
@@ -52,7 +78,7 @@ export function makeCamera(v: ViewInput, imgAspect: number): Cam {
   // size is a share of the screen height, or of its width for a picture wider than the 16:9 game window
   const Ht = 2 * t * v.size * Math.min(1, SCREEN_ASPECT / Math.max(imgAspect, 1e-3));
   return {
-    E: [0.5, EYE_HEIGHT[v.eye], 0.5],
+    E: eyeOf(v),
     f, r, u, t, Ht,
     Wt: Ht * imgAspect,
     cx0: v.offsetX * 2 * t,
@@ -73,5 +99,6 @@ export function pointAt(c: Cam, sx: number, sy: number, z: number): V3 {
 export function tpCommand(v: ViewInput): string {
   const yaw = +v.yaw.toFixed(2);
   const pitch = +v.pitch.toFixed(2);
-  return `/execute align xyz run tp @s ~0.5 ~ ~0.5 ${yaw} ${pitch}`;
+  const rel = (n: number) => (n ? `~${+n.toFixed(2)}` : '~');
+  return `/execute align xyz run tp @s ${feetInBlock(v).map(rel).join(' ')} ${yaw} ${pitch}`;
 }
