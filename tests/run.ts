@@ -22,6 +22,14 @@ for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
 }
 
 let failed = 0;
+// the default style is the first one in the list, and its settings are the defaults
+{
+  const first = PRESETS[0], s: Settings = clone(DEFAULTS);
+  first.apply(s.layout, s.view);
+  const ok = first.key === DEFAULTS.layout.mode && JSON.stringify(s) === JSON.stringify(DEFAULTS);
+  if (!ok) failed++;
+  console.log(`${ok ? 'ok  ' : 'FAIL'} default style ${DEFAULTS.layout.mode}, first in the list ${first.key}`);
+}
 const centred = new Map<string, Int32Array>();
 for (const preset of PRESETS) {
   const s: Settings = clone(DEFAULTS);
