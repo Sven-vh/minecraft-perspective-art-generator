@@ -82,7 +82,7 @@ export const DEFAULTS: Settings = {
   },
   view: { yaw: 0, pitch: -25, fov: 70, size: 0.7, offsetX: 0, offsetY: 0, eye: 'stand', at: [], snap: true },
   layout: {
-    mode: 'shards', near: 14, far: 96, bias: 0.15, seed: 7, pieces: 26, shape: 'voronoi', tilt: 0.35, levels: 5,
+    mode: 'dust', near: 10, far: 60, bias: 0.3, seed: 7, pieces: 26, shape: 'voronoi', tilt: 0.35, levels: 5, // the Dust cloud preset
     noiseScale: 2.5, invert: false, detail: 0.5, extrude: 0, floorY: -1, roomWidth: 24, roomDepth: 28, ceiling: 14, alignWalls: true,
   },
   blocks: { version: '1.21.11', cats: { ...DEFAULT_CATS }, off: [], shading: true, calm: 0.25 },
